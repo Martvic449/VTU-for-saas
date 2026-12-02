@@ -135,7 +135,7 @@
       @if($user->hasAnyRole(['super-admin','operations-admin','finance-admin','kyc-reviewer']))
         <a href="{{ route('platform.dashboard') }}"><i class="side-dot"></i>Overview</a>
         @if($user->hasAnyRole(['super-admin','operations-admin']))<a href="{{ route('platform.users') }}"><i class="side-dot"></i>Users</a>@endif
-        @if($user->hasAnyRole(['super-admin','operations-admin']))<a href="{{ route('platform.tenants') }}"><i class="side-dot"></i>Tenants</a><a href="{{ route('platform.integrations') }}"><i class="side-dot"></i>Services & providers</a>@endif
+        @if($user->hasAnyRole(['super-admin','operations-admin']))<a href="{{ route('platform.tenants') }}"><i class="side-dot"></i>Tenants</a><a href="{{ route('platform.integrations') }}"><i class="side-dot"></i>Supplier integrations</a>@endif
         @if($user->hasAnyRole(['super-admin','operations-admin','finance-admin']))<a href="{{ route('platform.transactions') }}"><i class="side-dot"></i>Transactions</a>@endif
         @if($user->hasAnyRole(['super-admin','finance-admin']))<a href="{{ route('platform.finance') }}"><i class="side-dot"></i>Finance & ledger</a><a href="{{ route('platform.reports') }}"><i class="side-dot"></i>Reports & exports</a>@endif
         @if($user->hasAnyRole(['super-admin','kyc-reviewer']))<a href="{{ route('platform.kyc') }}"><i class="side-dot"></i>KYC reviews</a>@endif
