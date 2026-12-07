@@ -15,6 +15,7 @@ final class PlatformIntegrationsWebController
         abort_unless($request->user()->hasAnyRole(['super-admin','operations-admin']), 403);
         return view('platform.integrations', [
             'providers' => Provider::with('services.service')->orderBy('name')->get(),
+            'integrationTests' => DB::table('integration_test_runs')->join('providers','providers.id','=','integration_test_runs.provider_id')->select('integration_test_runs.*','providers.name as provider_name')->orderByDesc('integration_test_runs.created_at')->limit(30)->get(),
             'services' => DB::table('service_catalogue')->orderBy('category')->orderBy('name')->get(),
             'tenants' => DB::table('tenants')->orderBy('name')->get(),
             'mappings' => DB::table('provider_services')->join('providers','providers.id','=','provider_services.provider_id')->join('service_catalogue','service_catalogue.id','=','provider_services.service_catalogue_id')->select('provider_services.*','providers.name as provider_name','service_catalogue.name as service_name')->orderBy('provider_services.priority')->get(),
@@ -112,9 +113,14 @@ final class PlatformIntegrationsWebController
             abort_unless(($data['environment_verified'] ?? null) === '1' || ($data['environment_verified'] ?? null) === true, 422, 'Confirm that this provider environment has been tested against the supplier documentation.');
         }
         if ($type === 'provider' && $data['status'] === 'active') {
-            abort_unless($record->last_health_check_at !== null, 409, 'Retrieve the real supplier sandbox catalogue successfully before activating this provider connection.');
+            abort_unless(DB::table('integration_test_runs')->where('provider_id',$record->id)->where('environment',$record->environment)->where('outcome','passed')->exists(), 409, 'A successful recorded supplier sandbox test is required before activating this provider connection.');
         }
         if ($type === 'mapping' && $data['status'] === 'active') {
+            $mappingPrice = DB::table('pricing_rules')->where('service_catalogue_id',$record->service_catalogue_id)
+                ->where('provider_service_id',$id)->whereNull('tenant_id')->where('status','active')
+                ->where('effective_from','<=',now())->where(function($q){$q->whereNull('effective_until')->orWhere('effective_until','>',now());})->exists();
+            abort_unless($mappingPrice, 409, 'This supplier product needs its own effective platform pricing rule before activation.');
+
             $mapping = is_array($record->mapping) ? $record->mapping : (json_decode($record->mapping ?: '{}', true) ?: []);
             abort_unless(! empty($mapping['catalogue_verified_at']) && ! empty($mapping['catalogue_snapshot']['resource']), 409,
                 'This mapping was not created from a successful supplier catalogue retrieval. Fetch the real supplier item and map it from the catalogue results first.');
@@ -142,15 +148,15 @@ final class PlatformIntegrationsWebController
             $serviceRecord = DB::table('service_catalogue')->where('id', $id)->first();
             $schema = json_decode((string) ($serviceRecord->validation_schema ?? ''), true);
             abort_unless(is_array($schema) && count($schema) > 0, 409, 'A service needs a non-empty validation schema before activation.');
-            $mapped = DB::table('provider_services')->join('providers','providers.id','=','provider_services.provider_id')->where('service_catalogue_id',$id)->where('provider_services.status','active')->where('providers.status','active')->where('providers.environment',config('providers.environment','sandbox'))->exists();
-            $priced = DB::table('pricing_rules')->where('service_catalogue_id',$id)->whereNull('tenant_id')->where('status','active')->where('effective_from','<=',now())->where(function($q){$q->whereNull('effective_until')->orWhere('effective_until','>',now());})->exists();
-            abort_unless($mapped && $priced, 409, 'A service needs an active provider mapping and effective platform price before activation.');
+            $mapped = DB::table('provider_services')->join('providers','providers.id','=','provider_services.provider_id')->where('service_catalogue_id',$id)->where('provider_services.status','active')->where('providers.status','active')->where('providers.environment',config('providers.environment','sandbox'))->whereExists(function($q) use ($id) { $q->selectRaw('1')->from('pricing_rules')->where('pricing_rules.service_catalogue_id',$id)->whereNull('pricing_rules.tenant_id')->where('pricing_rules.status','active')->where('pricing_rules.effective_from','<=',now())->where(function($w){$w->whereNull('pricing_rules.effective_until')->orWhere('pricing_rules.effective_until','>',now());})->where(function($w){$w->whereColumn('pricing_rules.provider_service_id','provider_services.id')->orWhereNull('pricing_rules.provider_service_id');}); })->exists();
+            abort_unless($mapped, 409, 'A service needs at least one active supplier mapping with an effective exact or generic platform price.');
         }
         if ($type === 'pricing' && $data['status'] === 'active') {
             $overlap = DB::table('pricing_rules')->where('service_catalogue_id',$record->service_catalogue_id)->where('id','!=',$id)->where('status','active')
                 ->where(function($q)use($record){$record->tenant_id===null?$q->whereNull('tenant_id'):$q->where('tenant_id',$record->tenant_id);})
                 ->where(function($q)use($record){$record->provider_service_id===null?$q->whereNull('provider_service_id'):$q->where('provider_service_id',$record->provider_service_id);})
-                ->where(function($q)use($record){$q->whereNull('effective_until')->orWhere('effective_until','>',$record->effective_from); })->exists();
+                ->where('effective_from','<', $record->effective_until ?? '9999-12-31 23:59:59')
+                ->where(function($q)use($record){$q->whereNull('effective_until')->orWhere('effective_until','>', $record->effective_from); })->exists();
             abort_if($overlap,409,'Another active pricing rule overlaps this rule.');
         }
         $before = $record->status;
@@ -162,14 +168,14 @@ final class PlatformIntegrationsWebController
     public function createPricing(Request $request, AuditLogger $audit): RedirectResponse
     {
         abort_unless($request->user()->hasRole('super-admin'),403);
-        $data=$request->validate(['tenant_id'=>['nullable','integer','exists:tenants,id'],'service_catalogue_id'=>['required','integer','exists:service_catalogue,id'],'provider_service_id'=>['nullable','integer','exists:provider_services,id'],'cost_minor'=>['required','integer','min:0'],'sell_minor'=>['required','integer','min:1'],'floor_minor'=>['nullable','integer','min:1'],'ceiling_minor'=>['nullable','integer','min:1'],'effective_from'=>['required','date']]);
+        $data=$request->validate(['tenant_id'=>['nullable','integer','exists:tenants,id'],'service_catalogue_id'=>['required','integer','exists:service_catalogue,id'],'provider_service_id'=>['nullable','integer','exists:provider_services,id'],'cost_minor'=>['required','integer','min:0'],'sell_minor'=>['required','integer','min:1'],'floor_minor'=>['nullable','integer','min:1'],'ceiling_minor'=>['nullable','integer','min:1'],'effective_from'=>['required','date'],'effective_until'=>['nullable','date','after:effective_from']]);
         abort_if($data['cost_minor']>$data['sell_minor'],422,'Cost cannot exceed sell price.');
         abort_if(isset($data['floor_minor']) && $data['sell_minor'] < $data['floor_minor'],422,'Sell price is below the floor.');
         abort_if(isset($data['ceiling_minor']) && $data['sell_minor'] > $data['ceiling_minor'],422,'Sell price exceeds the ceiling.');
         $tenantId = $data['tenant_id'] ?? null;
         $providerServiceId = $data['provider_service_id'] ?? null;
         if ($providerServiceId !== null) abort_unless(DB::table('provider_services')->where('id',$providerServiceId)->where('service_catalogue_id',$data['service_catalogue_id'])->exists(),422,'The supplier mapping must belong to the selected service.');
-        $overlap=DB::table('pricing_rules')->where('service_catalogue_id',$data['service_catalogue_id'])->where('status','active')->where(function($q)use($tenantId){$tenantId===null?$q->whereNull('tenant_id'):$q->where('tenant_id',$tenantId);})->where(function($q)use($providerServiceId){$providerServiceId===null?$q->whereNull('provider_service_id'):$q->where('provider_service_id',$providerServiceId);})->where(function($q)use($data){$q->whereNull('effective_until')->orWhere('effective_until','>',$data['effective_from']);})->exists();
+        $overlap=DB::table('pricing_rules')->where('service_catalogue_id',$data['service_catalogue_id'])->where('status','active')->where(function($q)use($tenantId){$tenantId===null?$q->whereNull('tenant_id'):$q->where('tenant_id',$tenantId);})->where(function($q)use($providerServiceId){$providerServiceId===null?$q->whereNull('provider_service_id'):$q->where('provider_service_id',$providerServiceId);})->where('effective_from','<',$data['effective_until'] ?? '9999-12-31 23:59:59')->where(function($q)use($data){$q->whereNull('effective_until')->orWhere('effective_until','>',$data['effective_from']);})->exists();
         abort_if($overlap,422,'An active pricing rule already overlaps this effective period for this service and tenant. End or deactivate the existing rule first.');
         DB::table('pricing_rules')->insert($data+['currency'=>'NGN','status'=>'active','effective_until'=>null,'created_at'=>now(),'updated_at'=>now()]);
         $audit->record('pricing_rule.created',$tenantId,'pricing_rules',null,'Pricing rule created',['service_catalogue_id'=>$data['service_catalogue_id'],'sell_minor'=>$data['sell_minor']]);
@@ -275,6 +281,7 @@ final class PlatformIntegrationsWebController
             abort_unless(is_array($items), 502, 'Supplier returned an unexpected catalogue structure.');
             $items = array_values(array_filter($items, 'is_array'));
             $record->forceFill(['last_health_check_at' => now()])->save();
+            DB::table('integration_test_runs')->insert(['provider_id'=>$record->id,'environment'=>$record->environment,'test_type'=>'catalogue_read','resource'=>$resource,'outcome'=>'passed','http_status'=>200,'item_count'=>count($items),'message'=>'Supplier returned a valid catalogue response.','created_at'=>now(),'updated_at'=>now()]);
             $catalogue = [
                 'provider_id' => $record->id,
                 'provider' => $record->name,
@@ -293,6 +300,7 @@ final class PlatformIntegrationsWebController
             return back()->with('status', 'Supplier catalogue retrieved successfully: '.count($items).' actual items returned.');
         } catch (\Throwable $exception) {
             $request->session()->forget('supplier_catalogue');
+            DB::table('integration_test_runs')->insert(['provider_id'=>$record->id,'environment'=>$record->environment,'test_type'=>'catalogue_read','resource'=>$resource,'outcome'=>'failed','http_status'=>null,'item_count'=>0,'message'=>substr($exception->getMessage(),0,500),'created_at'=>now(),'updated_at'=>now()]);
             $audit->record('provider.catalogue_check_failed', null, Provider::class, (string) $record->id,
                 'Read-only supplier catalogue request failed', ['resource' => $resource, 'identifier' => $identifier, 'error' => substr($exception->getMessage(), 0, 240)]);
             return back()->withErrors(['supplier_catalogue' => 'Supplier request failed: '.$exception->getMessage()]);
