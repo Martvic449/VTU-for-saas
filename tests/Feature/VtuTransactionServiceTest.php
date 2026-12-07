@@ -106,3 +106,31 @@ it('binds an idempotency key to the service as well as the customer payload', fu
     expect(fn () => $service->reserve($walletId, $secondServiceId, 'same-key', ['phone' => '08000000000']))
         ->toThrow(RuntimeException::class);
 });
+
+
+it('selects a priced supplier mapping instead of a higher-priority unpriced mapping', function () {
+    $walletId = createFundedTestWallet(5000);
+    $serviceId = createTestServiceAndPrice(1200, 1000);
+    $providerId = DB::table('providers')->insertGetId([
+        'code' => 'test-provider-mapping-priority', 'name' => 'Test Provider', 'adapter' => 'test', 'environment' => 'sandbox',
+        'status' => 'active', 'created_at' => now(), 'updated_at' => now(),
+    ]);
+    $unpricedMappingId = DB::table('provider_services')->insertGetId([
+        'provider_id' => $providerId, 'service_catalogue_id' => $serviceId, 'provider_product_code' => 'UNPRICED-FIRST',
+        'status' => 'active', 'priority' => 10, 'created_at' => now(), 'updated_at' => now(),
+    ]);
+    $pricedMappingId = DB::table('provider_services')->insertGetId([
+        'provider_id' => $providerId, 'service_catalogue_id' => $serviceId, 'provider_product_code' => 'PRICED-SECOND',
+        'status' => 'active', 'priority' => 100, 'created_at' => now(), 'updated_at' => now(),
+    ]);
+    DB::table('pricing_rules')->where('service_catalogue_id', $serviceId)->delete();
+    DB::table('pricing_rules')->insert([
+        'tenant_id' => null, 'service_catalogue_id' => $serviceId, 'provider_service_id' => $pricedMappingId,
+        'cost_minor' => 1000, 'sell_minor' => 1200, 'currency' => 'NGN', 'effective_from' => now()->subMinute(),
+        'status' => 'active', 'created_at' => now(), 'updated_at' => now(),
+    ]);
+
+    $tx = app(VtuTransactionService::class)->reserve($walletId, $serviceId, 'priced-mapping-selection', ['phone' => '08000000000']);
+    expect((int) $tx['provider_service_id'])->toBe($pricedMappingId);
+    expect($tx['provider_product_code'])->toBe('PRICED-SECOND');
+});

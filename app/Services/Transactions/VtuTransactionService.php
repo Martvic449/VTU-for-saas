@@ -34,14 +34,25 @@ final class VtuTransactionService
             $schema = json_decode($service->validation_schema ?: '{}', true) ?: [];
             if (! $schema) throw new RuntimeException('Service validation rules are not configured.');
             Validator::make($input, $schema)->validate();
-            $providerMapping = DB::table('provider_services')->join('providers', 'providers.id', '=', 'provider_services.provider_id')
+            $providerMappings = DB::table('provider_services')->join('providers', 'providers.id', '=', 'provider_services.provider_id')
                 ->where('provider_services.service_catalogue_id', $serviceId)
                 ->where('provider_services.status', 'active')->where('providers.status', 'active')
                 ->where('providers.environment', config('providers.environment', 'sandbox'))
                 ->orderBy('provider_services.priority')->orderBy('provider_services.id')
                 ->select(['provider_services.id as provider_service_id', 'provider_services.provider_id', 'provider_services.provider_product_code', 'provider_services.mapping'])
-                ->first();
-            if (! $providerMapping) throw new RuntimeException('No active upstream provider mapping is configured for this service and execution environment.');
+                ->get();
+            // A mapping must have an effective platform price of its own or a generic
+            // service fallback. Prefer a mapping with an exact product price so a
+            // lower-priority unpriced mapping cannot shadow a correctly priced one.
+            $providerMapping = $providerMappings->first(function ($mapping) use ($serviceId) {
+                return DB::table('pricing_rules')->where('service_catalogue_id', $serviceId)
+                    ->whereNull('tenant_id')->where('status', 'active')->where('effective_from', '<=', now())
+                    ->where(function ($q) { $q->whereNull('effective_until')->orWhere('effective_until', '>', now()); })
+                    ->where(function ($q) use ($mapping) {
+                        $q->whereNull('provider_service_id')->orWhere('provider_service_id', $mapping->provider_service_id);
+                    })->exists();
+            });
+            if (! $providerMapping) throw new RuntimeException('No active upstream provider mapping with an effective platform price is configured for this service and execution environment.');
             $activePrices = DB::table('pricing_rules')->where('service_catalogue_id', $serviceId)
                 ->where(function ($q) use ($providerMapping) { $q->whereNull('provider_service_id')->orWhere('provider_service_id', $providerMapping->provider_service_id); })
                 ->where('status', 'active')->where('effective_from', '<=', now())
