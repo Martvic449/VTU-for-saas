@@ -5,7 +5,7 @@
 .catalogue-map-form{display:grid;grid-template-columns:minmax(0,1fr) 112px;gap:9px 10px;align-items:end;min-width:300px;padding:3px 0}
 .catalogue-map-field{display:flex;flex-direction:column;gap:5px;min-width:0}
 .catalogue-map-field label{display:block;margin:0;color:#64748b;font-size:10px;font-weight:750;letter-spacing:.065em;text-transform:uppercase;line-height:1.3}
-.catalogue-map-field select,.catalogue-map-field input{box-sizing:border-box;width:100%;height:42px;min-width:0;border:1px solid #cbd5e1;border-radius:9px;background-color:#fff;color:#172033;font:500 13px/1.3 inherit;padding:0 12px;outline:none;box-shadow:0 1px 2px rgba(15,23,42,.04);transition:border-color .15s ease,box-shadow .15s ease}
+.catalogue-map-field select,.catalogue-map-field input{box-sizing:border-box;width:100%;height:42px;min-width:0;border:1px solid #cbd5e1;border-radius:9px;background-color:#fff;color:#172033;font-family:inherit;font-size:13px;font-weight:500;line-height:1.3;padding:0 12px;outline:none;box-shadow:0 1px 2px rgba(15,23,42,.04);transition:border-color .15s ease,box-shadow .15s ease}
 .catalogue-map-field select{appearance:none;-webkit-appearance:none;padding-right:36px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2364758b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 11px center;cursor:pointer}
 .catalogue-map-field select:focus,.catalogue-map-field input:focus{border-color:#5265d8;box-shadow:0 0 0 3px rgba(82,101,216,.14)}
 .catalogue-map-field select:invalid{color:#64748b}
