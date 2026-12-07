@@ -18,7 +18,7 @@ final class PlatformIntegrationsWebController
             'services' => DB::table('service_catalogue')->orderBy('category')->orderBy('name')->get(),
             'tenants' => DB::table('tenants')->orderBy('name')->get(),
             'mappings' => DB::table('provider_services')->join('providers','providers.id','=','provider_services.provider_id')->join('service_catalogue','service_catalogue.id','=','provider_services.service_catalogue_id')->select('provider_services.*','providers.name as provider_name','service_catalogue.name as service_name')->orderBy('provider_services.priority')->get(),
-            'pricing' => DB::table('pricing_rules')->join('service_catalogue','service_catalogue.id','=','pricing_rules.service_catalogue_id')->leftJoin('tenants','tenants.id','=','pricing_rules.tenant_id')->leftJoin('provider_services as ps','ps.id','=','pricing_rules.provider_service_id')->leftJoin('providers as p','p.id','=','ps.provider_id')->select('pricing_rules.*','service_catalogue.name as service_name','tenants.name as tenant_name','p.name as provider_name')->orderByDesc('pricing_rules.effective_from')->limit(100)->get(),
+            'pricing' => DB::table('pricing_rules')->join('service_catalogue','service_catalogue.id','=','pricing_rules.service_catalogue_id')->leftJoin('tenants','tenants.id','=','pricing_rules.tenant_id')->leftJoin('provider_services as ps','ps.id','=','pricing_rules.provider_service_id')->leftJoin('providers as p','p.id','=','ps.provider_id')->select('pricing_rules.*','service_catalogue.name as service_name','tenants.name as tenant_name','p.name as provider_name','ps.provider_product_code as provider_product_code')->orderByDesc('pricing_rules.effective_from')->limit(100)->get(),
         ]);
     }
 

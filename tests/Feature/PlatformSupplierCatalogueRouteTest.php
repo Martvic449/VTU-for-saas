@@ -9,6 +9,17 @@ use Tests\TestCase;
 
 class PlatformSupplierCatalogueRouteTest extends TestCase
 {
+
+    public function test_pricing_page_query_selects_supplier_product_code_for_display(): void
+    {
+        $controller = file_get_contents(app_path('Http/Controllers/PlatformIntegrationsWebController.php'));
+
+        $this->assertStringContainsString(
+            "'ps.provider_product_code as provider_product_code'",
+            $controller
+        );
+    }
+
     public function test_supplier_catalogue_mapping_path_resolves_to_mapping_handler(): void
     {
         $matched = Route::getRoutes()->match(
