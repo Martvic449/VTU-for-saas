@@ -1,6 +1,18 @@
 @extends('layouts.app')
 @section('title','Providers and catalogue')
 @section('content')
+<style>
+.catalogue-map-form{display:grid;grid-template-columns:minmax(0,1fr) 112px;gap:9px 10px;align-items:end;min-width:300px;padding:3px 0}
+.catalogue-map-field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.catalogue-map-field label{display:block;margin:0;color:#64748b;font-size:10px;font-weight:750;letter-spacing:.065em;text-transform:uppercase;line-height:1.3}
+.catalogue-map-field select,.catalogue-map-field input{box-sizing:border-box;width:100%;height:42px;min-width:0;border:1px solid #cbd5e1;border-radius:9px;background-color:#fff;color:#172033;font:500 13px/1.3 inherit;padding:0 12px;outline:none;box-shadow:0 1px 2px rgba(15,23,42,.04);transition:border-color .15s ease,box-shadow .15s ease}
+.catalogue-map-field select{appearance:none;-webkit-appearance:none;padding-right:36px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2364758b' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 11px center;cursor:pointer}
+.catalogue-map-field select:focus,.catalogue-map-field input:focus{border-color:#5265d8;box-shadow:0 0 0 3px rgba(82,101,216,.14)}
+.catalogue-map-field select:invalid{color:#64748b}
+.catalogue-map-submit{grid-column:1/-1;display:flex;align-items:center;justify-content:center;width:100%;min-height:40px;border-radius:9px;font-weight:650;white-space:normal}
+@media(max-width:640px){.catalogue-map-form{grid-template-columns:minmax(0,1fr) 94px;min-width:270px;gap:8px}.catalogue-map-field select,.catalogue-map-field input{height:40px;font-size:12px}.catalogue-map-submit{min-height:39px}}
+</style>
+
 <div class="wrap">
     <div class="row"><div><h1 class="title">Providers, services and pricing</h1><p class="muted">Configure upstream connections and the service catalogue. New integrations are inactive until deliberately verified and enabled.</p></div><a class="btn secondary" href="{{ route('platform.dashboard') }}">Back to overview</a></div>
     @if($errors->any())<div class="error">{{ $errors->first() }}</div>@endif
@@ -70,15 +82,30 @@
             </tbody></table></div>
         @elseif($catalogue['adapter']==='vtpass' && $catalogue['resource']==='services')
             <div class="table-wrap"><table><thead><tr><th>Supplier service</th><th>Service ID</th><th>Product type</th><th>Next step</th><th>Map service</th></tr></thead><tbody>
-            @foreach($catalogue['items'] as $index=>$item)<tr><td>{{ $item['name'] ?? '—' }}</td><td>{{ $item['serviceID'] ?? '—' }}</td><td>{{ $item['product_type'] ?? '—' }}</td><td><form method="post" action="{{ route('platform.integrations.providers.catalogue',['provider'=>$catalogue['provider_id'],'resource'=>'service-variations']) }}">@csrf<input type="hidden" name="identifier" value="{{ $item['serviceID'] ?? '' }}"><button class="btn secondary" type="submit">Fetch variations</button></form></td><td><form method="post" action="{{ route('platform.integrations.providers.catalogue.map',$catalogue['provider_id']) }}">@csrf<input type="hidden" name="item_index" value="{{ $index }}"><select name="service_catalogue_id" required><option value="">Choose platform service</option>@foreach($services as $service)<option value="{{ $service->id }}">{{ $service->name }} ({{ $service->service_code }})</option>@endforeach</select><input type="number" name="priority" min="1" max="65535" value="100" required><button class="btn secondary" type="submit">Create inactive mapping</button></form></td></tr>@endforeach
+            @foreach($catalogue['items'] as $index=>$item)<tr><td>{{ $item['name'] ?? '—' }}</td><td>{{ $item['serviceID'] ?? '—' }}</td><td>{{ $item['product_type'] ?? '—' }}</td><td><form method="post" action="{{ route('platform.integrations.providers.catalogue',['provider'=>$catalogue['provider_id'],'resource'=>'service-variations']) }}">@csrf<input type="hidden" name="identifier" value="{{ $item['serviceID'] ?? '' }}"><button class="btn secondary" type="submit">Fetch variations</button></form></td><td><form method="post" action="{{ route('platform.integrations.providers.catalogue.map',$catalogue['provider_id']) }}" class="catalogue-map-form">@csrf
+ <input type="hidden" name="item_index" value="{{ $index }}">
+ <div class="catalogue-map-field"><label>Platform service</label><select name="service_catalogue_id" required><option value="">Select a service to map</option>@foreach($services as $service)<option value="{{ $service->id }}">{{ $service->name }} ({{ $service->service_code }})</option>@endforeach</select></div>
+ <div class="catalogue-map-field catalogue-priority-field"><label>Priority</label><input type="number" name="priority" min="1" max="65535" value="100" required></div>
+ <button class="btn secondary catalogue-map-submit" type="submit">Create inactive mapping</button>
+ </form></td></tr>@endforeach
             </tbody></table></div>
         @elseif($catalogue['adapter']==='vtpass' && $catalogue['resource']==='service-variations')
             <div class="table-wrap"><table><thead><tr><th>Plan / variation</th><th>Variation code</th><th>Supplier amount</th><th>Fixed price</th><th>Map to platform service</th></tr></thead><tbody>
-            @foreach($catalogue['items'] as $index=>$item)<tr><td>{{ $item['name'] ?? '—' }}</td><td>{{ $item['variation_code'] ?? '—' }}</td><td>{{ isset($item['variation_amount']) ? '₦'.number_format((float)$item['variation_amount'],2) : '—' }}</td><td>{{ $item['fixedPrice'] ?? '—' }}</td><td><form method="post" action="{{ route('platform.integrations.providers.catalogue.map',$catalogue['provider_id']) }}">@csrf<input type="hidden" name="item_index" value="{{ $index }}"><select name="service_catalogue_id" required><option value="">Choose platform service</option>@foreach($services as $service)<option value="{{ $service->id }}">{{ $service->name }} ({{ $service->service_code }})</option>@endforeach</select><input type="number" name="priority" min="1" max="65535" value="100" required><button class="btn secondary" type="submit">Create inactive mapping</button></form></td></tr>@endforeach
+            @foreach($catalogue['items'] as $index=>$item)<tr><td>{{ $item['name'] ?? '—' }}</td><td>{{ $item['variation_code'] ?? '—' }}</td><td>{{ isset($item['variation_amount']) ? '₦'.number_format((float)$item['variation_amount'],2) : '—' }}</td><td>{{ $item['fixedPrice'] ?? '—' }}</td><td><form method="post" action="{{ route('platform.integrations.providers.catalogue.map',$catalogue['provider_id']) }}" class="catalogue-map-form">@csrf
+ <input type="hidden" name="item_index" value="{{ $index }}">
+ <div class="catalogue-map-field"><label>Platform service</label><select name="service_catalogue_id" required><option value="">Select a service to map</option>@foreach($services as $service)<option value="{{ $service->id }}">{{ $service->name }} ({{ $service->service_code }})</option>@endforeach</select></div>
+ <div class="catalogue-map-field catalogue-priority-field"><label>Priority</label><input type="number" name="priority" min="1" max="65535" value="100" required></div>
+ <button class="btn secondary catalogue-map-submit" type="submit">Create inactive mapping</button>
+ </form></td></tr>@endforeach
             </tbody></table></div>
         @elseif($catalogue['adapter']==='smeplug')
             <div class="table-wrap"><table><thead><tr><th>Supplier item</th><th>Supplier ID</th><th>Network ID</th><th>Map to platform service</th></tr></thead><tbody>
-            @foreach($catalogue['items'] as $index=>$item)<tr><td>{{ $item['name'] ?? $item['plan_name'] ?? 'Supplier item' }}</td><td>{{ $item['id'] ?? $item['plan_id'] ?? '—' }}</td><td>{{ $item['network_id'] ?? ($catalogue['resource']==='networks' ? ($item['id'] ?? '—') : 'Not returned') }}</td><td><form method="post" action="{{ route('platform.integrations.providers.catalogue.map',$catalogue['provider_id']) }}">@csrf<input type="hidden" name="item_index" value="{{ $index }}"><select name="service_catalogue_id" required><option value="">Choose platform service</option>@foreach($services as $service)<option value="{{ $service->id }}">{{ $service->name }} ({{ $service->service_code }})</option>@endforeach</select><input type="number" name="priority" min="1" max="65535" value="100" required><button class="btn secondary" type="submit">Create inactive mapping</button></form></td></tr>@endforeach
+            @foreach($catalogue['items'] as $index=>$item)<tr><td>{{ $item['name'] ?? $item['plan_name'] ?? 'Supplier item' }}</td><td>{{ $item['id'] ?? $item['plan_id'] ?? '—' }}</td><td>{{ $item['network_id'] ?? ($catalogue['resource']==='networks' ? ($item['id'] ?? '—') : 'Not returned') }}</td><td><form method="post" action="{{ route('platform.integrations.providers.catalogue.map',$catalogue['provider_id']) }}" class="catalogue-map-form">@csrf
+ <input type="hidden" name="item_index" value="{{ $index }}">
+ <div class="catalogue-map-field"><label>Platform service</label><select name="service_catalogue_id" required><option value="">Select a service to map</option>@foreach($services as $service)<option value="{{ $service->id }}">{{ $service->name }} ({{ $service->service_code }})</option>@endforeach</select></div>
+ <div class="catalogue-map-field catalogue-priority-field"><label>Priority</label><input type="number" name="priority" min="1" max="65535" value="100" required></div>
+ <button class="btn secondary catalogue-map-submit" type="submit">Create inactive mapping</button>
+ </form></td></tr>@endforeach
             </tbody></table></div>
         @endif
         <details style="margin-top:12px"><summary>Inspect original supplier response</summary><pre style="white-space:pre-wrap;overflow:auto;max-height:420px">{{ json_encode($catalogue['payload'], JSON_PRETTY_PRINT|JSON_UNESCAPED_SLASHES) }}</pre></details>
