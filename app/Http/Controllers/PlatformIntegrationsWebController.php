@@ -113,7 +113,7 @@ final class PlatformIntegrationsWebController
             abort_unless(($data['environment_verified'] ?? null) === '1' || ($data['environment_verified'] ?? null) === true, 422, 'Confirm that this provider environment has been tested against the supplier documentation.');
         }
         if ($type === 'provider' && $data['status'] === 'active') {
-            abort_unless(DB::table('integration_test_runs')->where('provider_id',$record->id)->where('environment',$record->environment)->where('outcome','passed')->exists(), 409, 'A successful recorded supplier sandbox test is required before activating this provider connection.');
+            abort_unless(DB::table('integration_test_runs')->where('provider_id',$record->id)->where('environment',$record->environment)->orderByDesc('created_at')->value('outcome') === 'passed', 409, 'The most recent supplier sandbox test must have passed before activating this provider connection.');
         }
         if ($type === 'mapping' && $data['status'] === 'active') {
             $mappingPrice = DB::table('pricing_rules')->where('service_catalogue_id',$record->service_catalogue_id)
