@@ -15,7 +15,7 @@ class PlatformIntegrationSafeguardsTest extends TestCase
 
         $this->assertStringContainsString("Schema::create('integration_test_runs'", $migration);
         $this->assertStringContainsString("'integration_test_runs'", $controller);
-        $this->assertStringContainsString("where('outcome','passed')", $controller);
+        $this->assertStringContainsString("value('outcome') === 'passed'", $controller);
         $this->assertStringContainsString('Supplier integration test history', $view);
     }
 
@@ -29,6 +29,6 @@ class PlatformIntegrationSafeguardsTest extends TestCase
     {
         $controller = file_get_contents(app_path('Http/Controllers/PlatformIntegrationsWebController.php'));
         $this->assertStringContainsString("where('effective_from','<',", $controller);
-        $this->assertStringContainsString("where('effective_until','>',", $controller);
+        $this->assertStringContainsString("orWhere('effective_until','>',", $controller);
     }
 }
