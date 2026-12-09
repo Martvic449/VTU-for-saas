@@ -50,7 +50,7 @@ class PlatformSupplierCatalogueRouteTest extends TestCase
         $this->assertStringContainsString('public function bulkMapSupplierCatalogueItems', $controller);
         $this->assertStringContainsString('public function bulkActivateMappings', $controller);
         $this->assertStringContainsString('$this->mapSupplierCatalogueItem($request, $provider, $audit);', $controller);
-        $this->assertStringContainsString('$this->updateStatus($request, \'mapping\', (int) $id, $audit);', $controller);
+        $this->assertStringContainsString('$this->updateStatus($request, \'mapping\', (int) $id, $audit, false);', $controller);
         $this->assertStringContainsString('DB::transaction(function () use ($request, $provider, $data, $audit)', $controller);
         $this->assertStringContainsString('DB::transaction(function () use ($request, $data, $audit)', $controller);
     }
