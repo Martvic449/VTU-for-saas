@@ -23,6 +23,44 @@ final class PlatformIntegrationsWebController
         ]);
     }
 
+    public function supplierTransactions(Request $request)
+    {
+        abort_unless($request->user()->hasAnyRole(['super-admin','operations-admin']), 403);
+        $allowedStatuses = ['submitted','pending','successful','failed'];
+        $data = $request->validate([
+            'provider_id' => ['nullable','integer','exists:providers,id'],
+            'status' => ['nullable', Rule::in($allowedStatuses)],
+            'reference' => ['nullable','string','max:150'],
+        ]);
+        $latestAttempt = DB::table('transaction_attempts as latest_attempts')
+            ->selectRaw('MAX(latest_attempts.id)')
+            ->whereColumn('latest_attempts.transaction_id', 'attempts.transaction_id');
+        $query = DB::table('transaction_attempts as attempts')
+            ->join('transactions as tx', 'tx.id', '=', 'attempts.transaction_id')
+            ->join('providers', 'providers.id', '=', 'attempts.provider_id')
+            ->join('service_catalogue', 'service_catalogue.id', '=', 'tx.service_catalogue_id')
+            ->leftJoin('tenants', 'tenants.id', '=', 'tx.tenant_id')
+            ->select('attempts.*', 'tx.reference as transaction_reference', 'tx.status as transaction_status',
+                'tx.sell_minor', 'tx.cost_minor', 'tx.currency', 'tx.provider_reference as transaction_provider_reference',
+                'tx.id as transaction_id', 'providers.name as provider_name', 'providers.environment as provider_environment',
+                'service_catalogue.name as service_name', 'tenants.name as tenant_name')
+            ->selectSub($latestAttempt, 'latest_attempt_id')
+            ->orderByDesc('attempts.created_at');
+        if (! empty($data['provider_id'])) $query->where('attempts.provider_id', $data['provider_id']);
+        if (! empty($data['status'])) $query->where('attempts.status', $data['status']);
+        if (! empty($data['reference'])) {
+            $needle = $data['reference'];
+            $query->where(function ($filter) use ($needle): void {
+                $filter->where('tx.reference', 'like', '%'.$needle.'%')
+                    ->orWhere('attempts.provider_reference', 'like', '%'.$needle.'%');
+            });
+        }
+        return view('platform.supplier-transactions', [
+            'attempts' => $query->paginate(30)->withQueryString(),
+            'providers' => Provider::query()->orderBy('name')->get(['id','name','environment']),
+        ]);
+    }
+
     public function createProvider(Request $request, AuditLogger $audit, WebhookUrlPolicy $urlPolicy): RedirectResponse
     {
         abort_unless($request->user()->hasRole('super-admin'), 403);
