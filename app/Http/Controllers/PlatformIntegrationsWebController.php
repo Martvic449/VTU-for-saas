@@ -92,7 +92,7 @@ final class PlatformIntegrationsWebController
         return back()->with('status','Provider mapping created inactive.');
     }
 
-    public function updateStatus(Request $request, string $type, int $id, AuditLogger $audit): RedirectResponse
+    public function updateStatus(Request $request, string $type, int $id, AuditLogger $audit, bool $redirect = true): ?RedirectResponse
     {
         abort_unless($request->user()->hasRole('super-admin'), 403);
         $data = $request->validate(['status' => ['required', Rule::in(['active','inactive'])], 'reason' => ['required','string','min:8','max:500'], 'environment_verified' => ['nullable','accepted']]);
@@ -162,6 +162,7 @@ final class PlatformIntegrationsWebController
         $before = $record->status;
         DB::table($table)->where('id',$id)->update(['status'=>$data['status'],'updated_at'=>now()]);
         $audit->record($type.'.status_changed',null,$table,(string)$id,$data['reason'],['before'=>$before,'after'=>$data['status'],'environment_verified'=>($data['environment_verified'] ?? false)]);
+        if (! $redirect) return null;
         return back()->with('status', ucfirst($type).' status updated.');
     }
 
@@ -453,7 +454,7 @@ final class PlatformIntegrationsWebController
                 $request->merge(['status' => 'active', 'reason' => $data['reason']]);
                 // This invokes every existing per-mapping activation guard. The transaction
                 // guarantees no selected mapping is activated if any one fails validation.
-                $this->updateStatus($request, 'mapping', (int) $id, $audit);
+                $this->updateStatus($request, 'mapping', (int) $id, $audit, false);
             }
             return count($data['mapping_ids']);
         });
