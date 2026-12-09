@@ -411,15 +411,17 @@ final class PlatformIntegrationsWebController
             'selected_items' => ['required', 'array', 'min:1', 'max:200'],
             'selected_items.*' => ['required', 'integer', 'min:0', 'distinct'],
             'items' => ['required', 'array'],
-            'items.*.service_catalogue_id' => ['required', 'integer', 'exists:service_catalogue,id'],
-            'items.*.priority' => ['required', 'integer', 'min:1', 'max:65535'],
         ]);
 
         $created = DB::transaction(function () use ($request, $provider, $data, $audit) {
             $count = 0;
             foreach ($data['selected_items'] as $index) {
-                $row = $data['items'][$index] ?? null;
+                $row = $request->input('items.'.$index);
                 abort_unless(is_array($row), 422, 'A selected catalogue row is missing its platform service or priority.');
+                $row = validator($row, [
+                    'service_catalogue_id' => ['required', 'integer', 'exists:service_catalogue,id'],
+                    'priority' => ['required', 'integer', 'min:1', 'max:65535'],
+                ])->validate();
                 // Reuse the single-item handler so bulk creation has exactly the same snapshot,
                 // supplier-ID, duplicate and category safeguards. Any failure rolls back the batch.
                 $request->merge([
