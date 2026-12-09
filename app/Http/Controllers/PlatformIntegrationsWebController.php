@@ -404,6 +404,61 @@ final class PlatformIntegrationsWebController
         return back()->with('status', 'Supplier product mapped successfully and saved inactive. Review its details and pricing before activation.');
     }
 
+    public function bulkMapSupplierCatalogueItems(Request $request, int $provider, AuditLogger $audit): RedirectResponse
+    {
+        abort_unless($request->user()->hasRole('super-admin'), 403);
+        $data = $request->validate([
+            'selected_items' => ['required', 'array', 'min:1', 'max:200'],
+            'selected_items.*' => ['required', 'integer', 'min:0', 'distinct'],
+            'items' => ['required', 'array'],
+            'items.*.service_catalogue_id' => ['required', 'integer', 'exists:service_catalogue,id'],
+            'items.*.priority' => ['required', 'integer', 'min:1', 'max:65535'],
+        ]);
+
+        $created = DB::transaction(function () use ($request, $provider, $data, $audit) {
+            $count = 0;
+            foreach ($data['selected_items'] as $index) {
+                $row = $data['items'][$index] ?? null;
+                abort_unless(is_array($row), 422, 'A selected catalogue row is missing its platform service or priority.');
+                // Reuse the single-item handler so bulk creation has exactly the same snapshot,
+                // supplier-ID, duplicate and category safeguards. Any failure rolls back the batch.
+                $request->merge([
+                    'item_index' => (int) $index,
+                    'service_catalogue_id' => $row['service_catalogue_id'],
+                    'priority' => $row['priority'],
+                    'mapping_json' => null,
+                ]);
+                $this->mapSupplierCatalogueItem($request, $provider, $audit);
+                $count++;
+            }
+            return $count;
+        });
+
+        return back()->with('status', $created.' supplier catalogue mapping(s) created inactive. Configure exact platform pricing for each mapping, then use Activate selected mappings.');
+    }
+
+    public function bulkActivateMappings(Request $request, AuditLogger $audit): RedirectResponse
+    {
+        abort_unless($request->user()->hasRole('super-admin'), 403);
+        $data = $request->validate([
+            'mapping_ids' => ['required', 'array', 'min:1', 'max:200'],
+            'mapping_ids.*' => ['required', 'integer', 'distinct', 'exists:provider_services,id'],
+            'reason' => ['required', 'string', 'min:8', 'max:500'],
+        ]);
+
+        $activated = DB::transaction(function () use ($request, $data, $audit) {
+            foreach ($data['mapping_ids'] as $id) {
+                $request->merge(['status' => 'active', 'reason' => $data['reason']]);
+                // This invokes every existing per-mapping activation guard. The transaction
+                // guarantees no selected mapping is activated if any one fails validation.
+                $this->updateStatus($request, 'mapping', (int) $id, $audit);
+            }
+            return count($data['mapping_ids']);
+        });
+
+        return back()->with('status', $activated.' supplier mapping(s) activated. All selected mappings passed the existing activation checks.');
+    }
+
     public function updateService(Request $request, int $service, AuditLogger $audit): RedirectResponse
     {
         abort_unless($request->user()->hasRole('super-admin'), 403);
