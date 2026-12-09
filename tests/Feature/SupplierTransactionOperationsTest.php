@@ -26,7 +26,7 @@ class SupplierTransactionOperationsTest extends TestCase
         $view = file_get_contents(resource_path('views/platform/supplier-transactions.blade.php'));
 
         $this->assertStringContainsString('(int)$attempt->id === (int)$attempt->latest_attempt_id', $view);
-        $this->assertStringContainsString("in_array($attempt->status, ['submitted','pending'], true)", $view);
+        $this->assertStringContainsString('in_array(\$attempt->status, [\'submitted\',\'pending\'], true)', $view);
         $this->assertStringContainsString('$attempt->provider_reference && $attempt->transaction_provider_reference', $view);
         $this->assertStringContainsString("route('platform.transactions.requery'", $view);
         $this->assertStringContainsString('It does not create purchases', $view);
