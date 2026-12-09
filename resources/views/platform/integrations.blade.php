@@ -95,8 +95,8 @@
                     <td><input type="checkbox" name="selected_items[]" value="{{ $index }}"></td>
                     <td>{{ $item['name'] ?? $item['plan_name'] ?? 'Supplier item' }}</td>
                     <td>{{ $bulkCode ?: '—' }}</td>
-                    <td><select name="items[{{ $index }}][service_catalogue_id]" required><option value="">Select platform service</option>@foreach($services as $service)<option value="{{ $service->id }}">{{ $service->name }} ({{ $service->service_code }})</option>@endforeach</select></td>
-                    <td><input type="number" name="items[{{ $index }}][priority]" min="1" max="65535" value="100" required style="width:90px"></td>
+                    <td><select name="items[{{ $index }}][service_catalogue_id]"><option value="">Select platform service</option>@foreach($services as $service)<option value="{{ $service->id }}">{{ $service->name }} ({{ $service->service_code }})</option>@endforeach</select></td>
+                    <td><input type="number" name="items[{{ $index }}][priority]" min="1" max="65535" value="100" style="width:90px"></td>
                 </tr>
             @endforeach
             </tbody></table></div>
