@@ -44,7 +44,7 @@ class SupplierTransactionOperationsTest extends TestCase
         $this->assertStringContainsString('cost_variance', $controller);
         $this->assertStringContainsString('missing_settlement', $controller);
         $this->assertStringContainsString('read-only reconciliation view', $view);
-        $this->assertStringContainsString('does not trigger here', $view);
+        $this->assertStringContainsString('No purchases, retries, refunds or ledger adjustments are triggered here.', $view);
     }
 
 }
