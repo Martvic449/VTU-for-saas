@@ -61,6 +61,62 @@ final class PlatformIntegrationsWebController
         ]);
     }
 
+    public function supplierReconciliation(Request $request)
+    {
+        abort_unless($request->user()->hasAnyRole(['super-admin','operations-admin']), 403);
+        $data = $request->validate([
+            'provider_id' => ['nullable','integer','exists:providers,id'],
+            'issue' => ['nullable', Rule::in(['open','missing_reference','missing_attempt','cost_variance','missing_settlement'])],
+        ]);
+        $latestAttempt = DB::table('transaction_attempts')
+            ->select('transaction_id')->selectRaw('MAX(id) as latest_attempt_id')->groupBy('transaction_id');
+        $baseQuery = function () use ($latestAttempt, $data) {
+            $query = DB::table('transactions as tx')
+                ->leftJoinSub($latestAttempt, 'latest', 'latest.transaction_id', '=', 'tx.id')
+                ->leftJoin('transaction_attempts as attempt', 'attempt.id', '=', 'latest.latest_attempt_id')
+                ->leftJoin('providers', 'providers.id', '=', 'tx.provider_id')
+                ->join('service_catalogue', 'service_catalogue.id', '=', 'tx.service_catalogue_id')
+                ->leftJoin('tenants', 'tenants.id', '=', 'tx.tenant_id')
+                ->whereNotNull('tx.provider_id');
+            if (! empty($data['provider_id'])) $query->where('tx.provider_id', $data['provider_id']);
+            return $query;
+        };
+        $counts = [
+            'open' => (clone $baseQuery())->whereIn('tx.status', ['reserved','submitted','pending'])->count('tx.id'),
+            'missing_reference' => (clone $baseQuery())->whereIn('tx.status', ['submitted','pending'])
+                ->whereNull('tx.provider_reference')->whereNull('attempt.provider_reference')->count('tx.id'),
+            'missing_attempt' => (clone $baseQuery())->whereIn('tx.status', ['reserved','submitted','pending'])
+                ->whereNull('attempt.id')->count('tx.id'),
+            'cost_variance' => (clone $baseQuery())->where('tx.status', 'successful')->whereNotNull('tx.cost_minor')
+                ->whereRaw("tx.cost_minor <> CAST(JSON_EXTRACT(tx.price_snapshot, '$.cost_minor') AS SIGNED)")->count('tx.id'),
+            'missing_settlement' => (clone $baseQuery())->whereIn('tx.status', ['successful','failed'])
+                ->whereNull('tx.settlement_journal_id')->count('tx.id'),
+        ];
+        $query = $baseQuery()->select(
+            'tx.id as transaction_id', 'tx.reference', 'tx.status as transaction_status',
+            'tx.sell_minor', 'tx.cost_minor as settled_cost_minor', 'tx.currency',
+            'tx.provider_reference as transaction_provider_reference', 'tx.settlement_journal_id',
+            'tx.created_at', 'tx.completed_at', 'tx.price_snapshot',
+            'attempt.id as attempt_id', 'attempt.status as attempt_status',
+            'attempt.provider_reference as attempt_provider_reference', 'attempt.error_message',
+            'providers.name as provider_name', 'providers.environment as provider_environment',
+            'service_catalogue.name as service_name', 'tenants.name as tenant_name'
+        )->selectRaw("CAST(JSON_EXTRACT(tx.price_snapshot, '$.cost_minor') AS SIGNED) as expected_cost_minor")
+            ->orderByDesc('tx.created_at');
+        $issue = $data['issue'] ?? '';
+        if ($issue === 'open') $query->whereIn('tx.status', ['reserved','submitted','pending']);
+        if ($issue === 'missing_reference') $query->whereIn('tx.status', ['submitted','pending'])->whereNull('tx.provider_reference')->whereNull('attempt.provider_reference');
+        if ($issue === 'missing_attempt') $query->whereIn('tx.status', ['reserved','submitted','pending'])->whereNull('attempt.id');
+        if ($issue === 'cost_variance') $query->where('tx.status', 'successful')->whereNotNull('tx.cost_minor')
+            ->whereRaw("tx.cost_minor <> CAST(JSON_EXTRACT(tx.price_snapshot, '$.cost_minor') AS SIGNED)");
+        if ($issue === 'missing_settlement') $query->whereIn('tx.status', ['successful','failed'])->whereNull('tx.settlement_journal_id');
+        return view('platform.supplier-reconciliation', [
+            'transactions' => $query->paginate(30)->withQueryString(),
+            'providers' => Provider::query()->orderBy('name')->get(['id','name','environment']),
+            'counts' => $counts,
+        ]);
+    }
+
     public function createProvider(Request $request, AuditLogger $audit, WebhookUrlPolicy $urlPolicy): RedirectResponse
     {
         abort_unless($request->user()->hasRole('super-admin'), 403);

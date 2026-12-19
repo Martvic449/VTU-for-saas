@@ -117,6 +117,7 @@ Route::middleware(['auth', 'active.user', 'privileged.mfa', 'verified'])->group(
     Route::post('/platform/transactions/{transaction}/requery', [PlatformWebController::class, 'requeryTransaction'])->name('platform.transactions.requery');
     Route::get('/platform/integrations', [PlatformIntegrationsWebController::class, 'index'])->name('platform.integrations');
     Route::get('/platform/integrations/transactions', [PlatformIntegrationsWebController::class, 'supplierTransactions'])->name('platform.integrations.transactions');
+    Route::get('/platform/integrations/reconciliation', [PlatformIntegrationsWebController::class, 'supplierReconciliation'])->name('platform.integrations.reconciliation');
     Route::post('/platform/integrations/providers', [PlatformIntegrationsWebController::class, 'createProvider'])->name('platform.integrations.providers');
     Route::put('/platform/integrations/providers/{provider}', [PlatformIntegrationsWebController::class, 'updateProvider'])->name('platform.integrations.providers.update');
     Route::post('/platform/integrations/providers/{provider}/catalogue/map', [PlatformIntegrationsWebController::class, 'mapSupplierCatalogueItem'])->name('platform.integrations.providers.catalogue.map');

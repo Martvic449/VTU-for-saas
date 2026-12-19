@@ -8,6 +8,7 @@
             <p class="muted">Review every supplier attempt, compare supplier references and outcomes, and safely requery only the latest unresolved attempt. Requery never resubmits a purchase.</p>
         </div>
         <div class="actions">
+            <a class="btn secondary" href="{{ route('platform.integrations.reconciliation') }}">Supplier reconciliation</a>
             <a class="btn secondary" href="{{ route('platform.integrations') }}">Back to supplier integrations</a>
             <a class="btn secondary" href="{{ route('platform.transactions') }}">All platform transactions</a>
         </div>
