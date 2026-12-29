@@ -18,9 +18,10 @@ final class TenantOnboardingWebController
 
     public function store(Request $request, WalletProvisioningService $wallets): RedirectResponse
     {
+        if ($request->filled('slug')) $request->merge(['slug' => strtolower(trim((string) $request->input('slug')))]);
         $data = $request->validate([
             'business_name' => ['required','string','max:160'],
-            'slug' => ['required','alpha_dash:ascii','min:3','max:50','unique:tenants,slug',Rule::notIn(config('tenancy.reserved_slugs'))],
+            'slug' => ['required','regex:/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/','min:3','max:50','unique:tenants,slug',Rule::notIn(config('tenancy.reserved_slugs'))],
             'owner_name' => ['required','string','max:160'],
             'email' => ['required','email:rfc','max:190','unique:users,email'],
             'phone' => ['nullable','string','max:30','unique:users,phone'],

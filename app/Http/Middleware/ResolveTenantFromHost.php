@@ -12,10 +12,20 @@ class ResolveTenantFromHost
     public function handle(Request $request, Closure $next): Response
     {
         $request->attributes->remove('tenant');
+        // Health checks must not depend on the database or tenant state.
+        if ($request->is('up')) {
+            return $next($request);
+        }
         $host = strtolower(rtrim($request->getHost(), '.'));
-        $platformHosts = config('tenancy.platform_hosts', []);
+        $platformHosts = array_map('strtolower', config('tenancy.platform_hosts', []));
         $base = strtolower((string) config('tenancy.base_domain'));
         if ($base !== '') $platformHosts[] = $base;
+
+        // Platform hosts always resolve as the platform site, even if a
+        // tenant has (maliciously or accidentally) claimed the hostname.
+        if (in_array($host, $platformHosts, true)) {
+            return $next($request);
+        }
 
         $domain = TenantDomain::query()->with('tenant')->where('hostname', $host)->first();
 
@@ -38,9 +48,7 @@ class ResolveTenantFromHost
             }
 
             $request->attributes->set('tenant', $domain->tenant);
-        } elseif ($domain) {
-            abort(404);
-        } elseif (config('tenancy.enforce_known_domains') && ! in_array($host, $platformHosts, true)) {
+        } elseif ($domain || config('tenancy.enforce_known_domains')) {
             abort(404);
         }
 

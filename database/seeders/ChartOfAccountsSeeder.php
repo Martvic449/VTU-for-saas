@@ -18,9 +18,16 @@ final class ChartOfAccountsSeeder extends Seeder
             ['code' => 'PLATFORM_SUSPENSE_NGN', 'name' => 'Platform suspense', 'account_type' => 'liability', 'normal_side' => 'credit'],
             ['code' => 'WALLET_ADJUSTMENT_EXPENSE_NGN', 'name' => 'Wallet adjustment expense', 'account_type' => 'expense', 'normal_side' => 'debit'],
             ['code' => 'WALLET_ADJUSTMENT_RECOVERY_NGN', 'name' => 'Wallet adjustment recovery', 'account_type' => 'income', 'normal_side' => 'credit'],
+            ['code' => 'COMMISSION_EXPENSE_NGN', 'name' => 'Commission expense', 'account_type' => 'expense', 'normal_side' => 'debit'],
+            ['code' => 'SUBSCRIPTION_REVENUE_NGN', 'name' => 'Subscription revenue', 'account_type' => 'income', 'normal_side' => 'credit'],
+            ['code' => 'GATEWAY_FEES_NGN', 'name' => 'Payment gateway fees', 'account_type' => 'expense', 'normal_side' => 'debit'],
+            ['code' => 'BANK_NGN', 'name' => 'Bank settlement account', 'account_type' => 'asset', 'normal_side' => 'debit'],
         ];
         foreach ($accounts as $account) {
-            DB::table('ledger_accounts')->updateOrInsert(['code' => $account['code']], $account + ['currency' => 'NGN', 'is_control_account' => true, 'created_at' => now(), 'updated_at' => now()]);
+            // Insert-only: re-seeding on deploy must not rename/retype an
+            // account an operator or accountant has adjusted.
+            DB::table('ledger_accounts')->insertOrIgnore(
+                $account + ['currency' => 'NGN', 'is_control_account' => true, 'created_at' => now(), 'updated_at' => now()]);
         }
     }
 }

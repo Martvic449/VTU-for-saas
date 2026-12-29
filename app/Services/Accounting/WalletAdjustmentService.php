@@ -8,7 +8,8 @@ final class WalletAdjustmentService
 
     public function request(int $walletId, int $amountMinor, string $direction, string $reason, ?string $evidence, int $actorId): int
     {
-        if ($amountMinor <= 0 || ! in_array($direction, ['credit','debit'], true) || strlen(trim($reason)) < 8) {
+        $cap = (int) config('finance.adjustment_cap_minor', 100000000);
+        if ($amountMinor <= 0 || $amountMinor > $cap || ! in_array($direction, ['credit','debit'], true) || strlen(trim($reason)) < 8) {
             throw new RuntimeException('Adjustment amount, direction or reason is invalid.');
         }
         return DB::transaction(function () use ($walletId,$amountMinor,$direction,$reason,$evidence,$actorId): int {
@@ -29,6 +30,7 @@ final class WalletAdjustmentService
         return DB::transaction(function () use ($adjustmentId,$approverId,$decisionReason): int {
             $adjustment=DB::table('wallet_adjustments')->where('id',$adjustmentId)->lockForUpdate()->first();
             if (!$adjustment || $adjustment->status!=='pending') throw new RuntimeException('Adjustment is not pending approval.');
+            if ($adjustment->created_at && now()->diffInHours($adjustment->created_at) > (int) config('finance.adjustment_expiry_hours', 72)) throw new RuntimeException('Adjustment request has expired (72 hours). Raise a fresh request.');
             if ((int)$adjustment->requested_by===$approverId) throw new RuntimeException('The requester cannot approve their own wallet adjustment.');
             $wallet=DB::table('wallets')->where('id',$adjustment->wallet_id)->lockForUpdate()->first();
             if (!$wallet || $wallet->status!=='active') throw new RuntimeException('Wallet is unavailable.');

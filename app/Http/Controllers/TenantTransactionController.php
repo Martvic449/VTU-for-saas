@@ -12,10 +12,12 @@ final class TenantTransactionController
     {
         $tenant = $request->attributes->get('tenant');
         abort_unless($tenant, 404);
-        abort_unless($request->user()->tenants()->whereKey($tenant->id)->wherePivot('status', 'active')->exists(), 403);
+        $membership = DB::table('tenant_user')->where('tenant_id', $tenant->id)->where('user_id', $request->user()->id)->where('status', 'active')->first();
+        abort_unless($membership, 403);
+        $columns = ['reference', 'status', 'sell_minor', 'currency', 'created_at', 'completed_at'];
+        if (($membership->role ?? null) === 'tenant-owner') $columns[] = 'cost_minor';
         $records = DB::table('transactions')->where('tenant_id', $tenant->id)
-            ->select(['reference', 'status', 'sell_minor', 'cost_minor', 'currency', 'created_at', 'completed_at'])
-            ->latest()->paginate(25);
+            ->select($columns)->latest()->paginate(25);
         return response()->json(['data' => $records]);
     }
 }

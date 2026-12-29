@@ -16,8 +16,8 @@ final class RequeryPendingDeposits extends Command
         $enabled = $gateways->enabled();
         if ($enabled === []) return self::SUCCESS;
         $limit = max(1, min(500, (int) $this->option('limit')));
-        $deposits = DB::table('deposits')->where('status', 'pending')->whereIn('gateway', $enabled)
-            ->where('created_at', '<=', now()->subMinutes(2))->where('created_at', '>=', now()->subDays(2))
+        $deposits = DB::table('deposits')->whereIn('status', ['initiated', 'pending'])->whereIn('gateway', $enabled)
+            ->where('created_at', '<=', now()->subMinutes(2))->where('created_at', '>=', now()->subDays(7))
             ->orderBy('created_at')->limit($limit)->get();
         foreach ($deposits as $deposit) {
             try {

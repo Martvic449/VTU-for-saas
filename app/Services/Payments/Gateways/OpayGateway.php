@@ -15,7 +15,7 @@ final class OpayGateway implements PaymentGateway
         if ($private === '' || $merchant === '') throw new RuntimeException('OPay private key and merchant ID are required.');
         $canonical = $this->sortRecursively($body);
         $json = json_encode($canonical, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-        return Http::withHeaders(['Authorization' => 'Bearer '.hash_hmac('sha512', $json, $private), 'MerchantId' => $merchant])->acceptJson()->asJson()->connectTimeout(5)->timeout(20);
+        return Http::withoutRedirecting()->withHeaders(['Authorization' => 'Bearer '.hash_hmac('sha512', $json, $private), 'MerchantId' => $merchant])->acceptJson()->asJson()->connectTimeout(5)->timeout(20);
     }
     private function sortRecursively(array $value): array
     {
@@ -33,7 +33,7 @@ final class OpayGateway implements PaymentGateway
             'cancelUrl' => route('payments.return', ['gateway' => 'opay']), 'expireAt' => 30,
             'userInfo' => ['userEmail' => $customer['email'], 'userName' => $customer['name'] ?? $customer['email'], 'userId' => (string) ($customer['id'] ?? '')],
             'product' => ['name' => 'Wallet funding', 'description' => 'Wallet funding '.$depositReference]];
-        $response = Http::withHeaders(['Authorization' => 'Bearer '.$public, 'MerchantId' => $merchant])->acceptJson()->asJson()->connectTimeout(5)->timeout(20)->post($this->base().'/api/v1/international/cashier/create', $body);
+        $response = Http::withoutRedirecting()->withHeaders(['Authorization' => 'Bearer '.$public, 'MerchantId' => $merchant])->acceptJson()->asJson()->connectTimeout(5)->timeout(20)->post($this->base().'/api/v1/international/cashier/create', $body);
         $json = $response->json() ?? []; $data = $json['data'] ?? [];
         if (! $response->successful() || ($json['code'] ?? '') !== '00000' || empty($data['cashierUrl'])) throw new RuntimeException('OPay could not initialize this payment.');
         return ['authorization_url' => $data['cashierUrl'], 'gateway_reference' => $depositReference, 'status' => 'pending', 'gateway_transaction_reference' => $data['orderNo'] ?? null];
@@ -44,7 +44,7 @@ final class OpayGateway implements PaymentGateway
         $response = $this->signedRequest($body)->post($this->base().'/api/v1/international/cashier/status', $body);
         $json = $response->json() ?? []; $data = $json['data'] ?? [];
         $status = strtoupper((string) ($data['status'] ?? ''));
-        return ['status' => ! empty($data['isVoided']) ? 'under_review' : ($response->successful() && ($json['code'] ?? '') === '00000' && $status === 'SUCCESS' ? 'successful' : (in_array($status, ['FAIL', 'CLOSE', 'CANCEL'], true) ? 'failed' : 'pending')),
+        return ['status' => (! empty($data['isVoided']) || ! empty($data['refunded'])) ? 'under_review' : ($response->successful() && ($json['code'] ?? '') === '00000' && $status === 'SUCCESS' ? 'successful' : (in_array($status, ['FAIL', 'CLOSE', 'CANCEL'], true) ? 'failed' : 'pending')),
             'amount_minor' => (int) data_get($data, 'amount.total', -1), 'currency' => strtoupper((string) data_get($data, 'amount.currency', '')),
             'reference' => (string) ($data['reference'] ?? ''), 'gateway_transaction_id' => (string) ($data['orderNo'] ?? '')];
     }

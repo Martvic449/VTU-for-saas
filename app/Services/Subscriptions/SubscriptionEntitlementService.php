@@ -37,8 +37,13 @@ final class SubscriptionEntitlementService
                         'created_at' => $now,
                         'updated_at' => $now,
                     ]);
-                    $planId = DB::table('plans')->where('code', 'sandbox-starter')->value('id');
-                    if (! $planId) return;
+                    $plan = DB::table('plans')->where('code', 'sandbox-starter')->first();
+                    if (! $plan) return;
+                    // If an operator already created a different plan with this
+                    // code, never silently inherit its entitlements/price.
+                    $planEntitlements = json_decode($plan->entitlements ?: '{}', true) ?: [];
+                    if ((int) $plan->price_minor !== 0 || ($planEntitlements['sandbox_only'] ?? false) !== true) return;
+                    $planId = $plan->id;
 
                     DB::table('subscriptions')->insert([
                         'tenant_id' => $tenantId,
@@ -66,10 +71,16 @@ final class SubscriptionEntitlementService
                     $grace->where('subscriptions.status', 'grace')->where('subscriptions.grace_ends_at', '>', now());
                 });
             })
-            ->orderByDesc('subscriptions.created_at')->select('plans.entitlements')->first();
-
+            ->orderByDesc('subscriptions.ends_at')->orderByDesc('subscriptions.created_at')->select('plans.entitlements')->first();
         if (! $subscription) return false;
         $entitlements = json_decode($subscription->entitlements ?: '{}', true) ?: [];
-        return (bool) ($entitlements[$feature] ?? false);
+        // A sandbox-only plan (e.g. the auto-provisioned sandbox starter)
+        // must never grant entitlements once providers run live.
+        if (($entitlements['sandbox_only'] ?? false) === true
+            && config('providers.environment', 'sandbox') !== 'sandbox') {
+            return false;
+        }
+        // Strict: the string "false" (or any truthy non-boolean) must never grant access.
+        return ($entitlements[$feature] ?? false) === true || ($entitlements[$feature] ?? false) === 1;
     }
 }

@@ -16,9 +16,10 @@ final class TenantController
     public function store(Request $request, AuditLogger $audit, WalletProvisioningService $wallets): JsonResponse
     {
         abort_unless($request->user()?->hasRole('super-admin'), 403);
+        if ($request->filled('slug')) $request->merge(['slug' => strtolower(trim((string) $request->input('slug')))]);
         $data = $request->validate([
             'name' => ['required', 'string', 'max:160'],
-            'slug' => ['required', 'alpha_dash:ascii', 'min:3', 'max:50', 'unique:tenants,slug', Rule::notIn(config('tenancy.reserved_slugs'))],
+            'slug' => ['required', 'regex:/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/', 'min:3', 'max:50', 'unique:tenants,slug', Rule::notIn(config('tenancy.reserved_slugs'))],
             'owner_user_id' => ['nullable', 'integer', 'exists:users,id'],
             'timezone' => ['sometimes', 'timezone'],
             'currency' => ['sometimes', 'size:3', 'in:NGN'],

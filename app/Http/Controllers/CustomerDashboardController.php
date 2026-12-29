@@ -19,7 +19,7 @@ final class CustomerDashboardController
         if ($user->hasAnyRole(['super-admin', 'operations-admin', 'finance-admin', 'kyc-reviewer'])) {
             return redirect()->route('platform.dashboard');
         }
-        $wallet = DB::table('wallets')->where('owner_type', 'user')->where('owner_id', $user->id)->where('currency', 'NGN')->first();
+        $wallet = DB::table('wallets')->where('owner_type', 'user')->where('owner_id', $user->id)->whereNull('tenant_id')->where('currency', 'NGN')->first();
         $balance = $wallet ? $balances->availableMinor((int) $wallet->id) : 0;
         $paymentGateways = app(\App\Services\Payments\PaymentGatewayRegistry::class)->enabled();
         $tenantApplications = DB::table('tenant_user')->join('tenants', 'tenants.id', '=', 'tenant_user.tenant_id')->leftJoin('tenant_domains', function ($join) { $join->on('tenant_domains.tenant_id', '=', 'tenants.id')->where('tenant_domains.is_primary', true); })->where('tenant_user.user_id', $user->id)->select('tenants.id','tenants.name','tenants.slug','tenants.status','tenant_domains.hostname','tenant_domains.verified_at','tenant_domains.tls_status')->get();
@@ -43,7 +43,6 @@ final class CustomerDashboardController
         $services = $visibleServices;
         $purchaseKeys = [];
         foreach ($services as $service) {
-            $service->validation_schema = json_decode($service->validation_schema ?: '{}', true) ?: [];
             $purchaseKeys[$service->service_code] = (string) Str::uuid();
         }
         return view('tenant.customer-dashboard', compact('wallet', 'balance', 'paymentGateways', 'services', 'purchaseKeys', 'tenantApplications'));
@@ -53,17 +52,18 @@ final class CustomerDashboardController
     {
         $user = $request->user();
         abort_if($user->hasAnyRole(['super-admin', 'operations-admin', 'finance-admin', 'kyc-reviewer']), 404);
-        $wallet = DB::table('wallets')->where('owner_type', 'user')->where('owner_id', $user->id)->where('currency', 'NGN')->first();
+        $wallet = DB::table('wallets')->where('owner_type', 'user')->where('owner_id', $user->id)->whereNull('tenant_id')->where('currency', 'NGN')->first();
         $transactions = $wallet ? DB::table('transactions')->where('wallet_id', $wallet->id)->latest()->paginate(20, ['*'], 'transactions_page') : collect();
         $deposits = $wallet ? DB::table('deposits')->where('wallet_id', $wallet->id)->latest()->paginate(20, ['*'], 'deposits_page') : collect();
 
+        if ($wallet) app(\App\Services\Transactions\FulfilmentPresenter::class)->present(collect($transactions->items()));
         return view('tenant.customer-activity', compact('transactions', 'deposits'));
     }
 
     public function purchase(Request $request, VtuTransactionService $transactions): RedirectResponse
     {
         $user = $request->user();
-        $wallet = DB::table('wallets')->where('owner_type', 'user')->where('owner_id', $user->id)->where('currency', 'NGN')->where('status', 'active')->first();
+        $wallet = DB::table('wallets')->where('owner_type', 'user')->where('owner_id', $user->id)->whereNull('tenant_id')->where('currency', 'NGN')->where('status', 'active')->first();
         abort_unless($wallet, 409, 'Your service wallet is not available.');
         $data = $request->validate(['service_code' => ['required', 'string', 'max:64', 'exists:service_catalogue,service_code'], 'idempotency_key' => ['required', 'string', 'min:16', 'max:120'], 'customer' => ['required', 'array']]);
         $service = DB::table('service_catalogue')->where('service_code', $data['service_code'])->firstOrFail();

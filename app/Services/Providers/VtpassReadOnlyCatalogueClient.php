@@ -50,7 +50,7 @@ final class VtpassReadOnlyCatalogueClient
         }
 
         try {
-            $response = Http::withHeaders([
+            $response = Http::withoutRedirecting()->withHeaders([
                 'api-key' => $apiKey,
                 'public-key' => $publicKey,
             ])->acceptJson()->connectTimeout(5)->timeout(20)->get($base.'/'.$path, $query);
@@ -62,7 +62,9 @@ final class VtpassReadOnlyCatalogueClient
         if (! $response->successful() || ! is_array($payload)) {
             throw new RuntimeException('VTpass catalogue request failed with HTTP '.$response->status().'.');
         }
-        $responseCode = (string) ($payload['response_description'] ?? $payload['code'] ?? '');
+        // VTpass puts the status code in `code`; `response_description` is
+        // human-readable text and must not be compared to '000'.
+        $responseCode = (string) ($payload['code'] ?? '');
         if ($responseCode !== '' && ! in_array($responseCode, ['000', '0000'], true)) {
             throw new RuntimeException('VTpass rejected the catalogue request: '.substr((string) ($payload['response_description'] ?? $responseCode), 0, 200));
         }

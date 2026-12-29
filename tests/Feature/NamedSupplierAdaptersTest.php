@@ -94,13 +94,13 @@ it('retrieves VTpass service categories, services and variations using sandbox G
     ]);
     Http::fake([
         'https://sandbox.vtpass.com/api/service-categories' => Http::response([
-            'response_description' => '000', 'content' => [['identifier' => 'data', 'name' => 'Data Services']],
+            'code' => '000', 'response_description' => 'TRANSACTION SUCCESSFUL', 'content' => [['identifier' => 'data', 'name' => 'Data Services']],
         ], 200),
         'https://sandbox.vtpass.com/api/services*' => Http::response([
-            'response_description' => '000', 'content' => [['serviceID' => 'mtn-data', 'name' => 'MTN Data', 'product_type' => 'variation']],
+            'code' => '000', 'response_description' => 'TRANSACTION SUCCESSFUL', 'content' => [['serviceID' => 'mtn-data', 'name' => 'MTN Data', 'product_type' => 'variation']],
         ], 200),
         'https://sandbox.vtpass.com/api/service-variations*' => Http::response([
-            'response_description' => '000', 'content' => ['serviceID' => 'mtn-data', 'variations' => [
+            'code' => '000', 'response_description' => 'TRANSACTION SUCCESSFUL', 'content' => ['serviceID' => 'mtn-data', 'variations' => [
                 ['variation_code' => 'mtn-100', 'name' => 'MTN 100MB', 'variation_amount' => '100.00', 'fixedPrice' => 'Yes'],
             ]],
         ], 200),

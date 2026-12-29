@@ -9,6 +9,7 @@ use App\Http\Controllers\PlatformIntegrationsWebController;
 use App\Http\Controllers\PlatformFinanceController;
 use App\Http\Controllers\PlatformGovernanceController;
 use App\Http\Controllers\TenantDeveloperPortalController;
+use App\Http\Controllers\TenantSubscriptionController;
 use App\Http\Controllers\PasswordResetController;
 use App\Http\Controllers\TenantOnboardingWebController;
 use App\Http\Controllers\DepositController;
@@ -25,7 +26,7 @@ Route::view('/privacy-policy', 'legal.privacy')->name('legal.privacy');
 Route::view('/terms-and-conditions', 'legal.terms')->name('legal.terms');
 Route::get('/customer/register', [TenantCustomerController::class, 'registerForm'])->name('tenant.customer.register');
 Route::post('/customer/register', [TenantCustomerController::class, 'register'])->middleware('throttle:5,1')->name('tenant.customer.register.store');
-Route::get('/payments/{gateway}/return', [DepositController::class, 'returnFromGateway'])->whereIn('gateway', ['paystack','opay','monnify'])->name('payments.return');
+Route::get('/payments/{gateway}/return', [DepositController::class, 'returnFromGateway'])->whereIn('gateway', ['paystack','opay','monnify'])->middleware('throttle:20,1')->name('payments.return');
 Route::middleware('guest')->group(function (): void {
     Route::get('/login', [WebAuthController::class, 'showLogin'])->name('login');
     Route::post('/login', [WebAuthController::class, 'login'])->middleware('throttle:10,1');
@@ -97,7 +98,7 @@ Route::middleware(['auth', 'active.user', 'privileged.mfa', 'verified'])->group(
     Route::post('/platform/subscriptions/assign', [PlatformGovernanceController::class, 'assignSubscription'])->name('platform.subscriptions.assign');
     Route::get('/support', [HelpCentreController::class, 'index'])->name('support.index');
     Route::get('/support/contact', [PlatformGovernanceController::class, 'mySupport'])->name('support.contact');
-    Route::post('/support', [PlatformGovernanceController::class, 'createSupport'])->name('support.create');
+    Route::post('/support', [PlatformGovernanceController::class, 'createSupport'])->middleware('throttle:10,60')->name('support.create');
     Route::get('/support/articles/{slug}', [HelpCentreController::class, 'show'])->name('support.article');
     Route::post('/support/articles/{article}/feedback', [HelpCentreController::class, 'feedback'])->middleware('throttle:20,1')->name('support.article.feedback');
     Route::post('/announcements/{announcement}/dismiss', [HelpCentreController::class, 'dismissAnnouncement'])->name('announcements.dismiss');
@@ -111,10 +112,12 @@ Route::middleware(['auth', 'active.user', 'privileged.mfa', 'verified'])->group(
     Route::delete('/platform/content/announcements/{announcement}', [HelpCentreController::class, 'deleteAnnouncement'])->name('platform.content.announcements.delete');
     Route::post('/platform/finance/reconcile', [PlatformFinanceController::class, 'reconcile'])->name('platform.finance.reconcile');
     Route::post('/platform/finance/deposits/{deposit}/reverify', [DepositController::class, 'reverify'])->name('platform.finance.deposits.reverify');
+    Route::post('/platform/finance/deposits/{deposit}/clear-review', [DepositController::class, 'clearReview'])->name('platform.finance.deposits.clear-review');
     Route::post('/platform/finance/adjustments', [PlatformFinanceController::class, 'requestAdjustment'])->name('platform.finance.adjustments');
     Route::post('/platform/finance/adjustments/{adjustment}/approve', [PlatformFinanceController::class, 'approve'])->name('platform.finance.approve');
     Route::post('/platform/finance/adjustments/{adjustment}/reject', [PlatformFinanceController::class, 'reject'])->name('platform.finance.reject');
     Route::post('/platform/transactions/{transaction}/requery', [PlatformWebController::class, 'requeryTransaction'])->name('platform.transactions.requery');
+    Route::post('/platform/transactions/{transaction}/manual-resolve', [PlatformWebController::class, 'manualResolveTransaction'])->name('platform.transactions.manual-resolve');
     Route::get('/platform/integrations', [PlatformIntegrationsWebController::class, 'index'])->name('platform.integrations');
     Route::get('/platform/integrations/transactions', [PlatformIntegrationsWebController::class, 'supplierTransactions'])->name('platform.integrations.transactions');
     Route::get('/platform/integrations/reconciliation', [PlatformIntegrationsWebController::class, 'supplierReconciliation'])->name('platform.integrations.reconciliation');
@@ -144,6 +147,7 @@ Route::middleware(['auth', 'active.user', 'privileged.mfa', 'verified'])->group(
     Route::post('/tenant/purchase', [TenantWebController::class, 'purchase'])->middleware(['tenant.membership', 'throttle:10,1'])->name('tenant.purchase.store');
     Route::get('/tenant/pricing', [TenantWebController::class, 'pricing'])->middleware('tenant.membership')->name('tenant.pricing');
     Route::get('/tenant/transactions', [TenantWebController::class, 'transactions'])->middleware('tenant.membership')->name('tenant.transactions');
+    Route::post('/tenant/subscriptions/{subscription}/pay', [TenantSubscriptionController::class, 'payWeb'])->middleware(['tenant.membership', 'throttle:10,1'])->name('tenant.subscriptions.pay');
     Route::get('/tenant/developers', [TenantDeveloperPortalController::class, 'index'])->middleware('tenant.membership')->name('tenant.developers');
     Route::post('/tenant/developers/clients', [TenantDeveloperPortalController::class, 'createClient'])->middleware('tenant.membership')->name('tenant.developers.clients');
     Route::post('/tenant/developers/clients/{client}/keys', [TenantDeveloperPortalController::class, 'createKey'])->middleware('tenant.membership')->name('tenant.developers.keys');

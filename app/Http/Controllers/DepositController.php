@@ -57,11 +57,11 @@ final class DepositController
             $result = $gateways->for($data['gateway'])->initiate($reference, $amountMinor, 'NGN', [
                 'id' => $request->user()->id, 'name' => $request->user()->name, 'email' => $request->user()->email,
             ]);
+            if (! empty($result['authorization_url'])) $this->assertTrustedCheckoutUrl($data['gateway'], (string) $result['authorization_url']);
             DB::table('deposits')->where('reference', $reference)->update(['gateway_reference' => $result['gateway_transaction_reference'] ?? ($result['gateway_reference'] ?? $reference),
                 'status' => 'pending', 'verification_metadata' => json_encode(['authorization_url' => $result['authorization_url'] ?? null,
                     'gateway_transaction_reference' => $result['gateway_transaction_reference'] ?? null]), 'updated_at' => now()]);
             if (empty($result['authorization_url'])) return back()->with('status', 'Payment created. Check your deposit history for the payment status.');
-            $this->assertTrustedCheckoutUrl($data['gateway'], (string) $result['authorization_url']);
             return redirect()->away($result['authorization_url']);
         } catch (Throwable $exception) {
             DB::table('deposits')->where('reference', $reference)->update(['status' => 'pending', 'updated_at' => now()]);
@@ -94,19 +94,19 @@ final class DepositController
             $eventType = strtolower((string) ($payload['event'] ?? ''));
             if (str_contains($eventType, 'dispute') || str_contains($eventType, 'refund') || str_contains($eventType, 'reversal')) {
                 $ref = (string) (data_get($payload, 'data.reference') ?? data_get($payload, 'data.transaction.reference') ?? '');
-                if ($ref !== '') $posting->flagUnderReview($gateway, $ref, 'Paystack sent a refund, dispute or reversal notification.', ['event_type' => $eventType]);
+                if ($ref !== '' && $signatureValid) $posting->flagUnderReview($gateway, $ref, 'Paystack sent a refund, dispute or reversal notification.', ['event_type' => $eventType], true);
             }
             return response()->json(['received' => true]);
         }
         if ($gateway === 'opay' && (bool) data_get($payload, 'payload.refunded', false)) {
-            $posting->flagUnderReview($gateway, (string) data_get($payload, 'payload.reference', ''), 'OPay reported that this transaction was refunded.', ['event_type' => 'refund']);
+            if ($signatureValid) $posting->flagUnderReview($gateway, (string) data_get($payload, 'payload.reference', ''), 'OPay reported that this transaction was refunded.', ['event_type' => 'refund'], true);
             return response()->json(['received' => true]);
         }
         if ($gateway === 'monnify' && ($payload['eventType'] ?? '') !== 'SUCCESSFUL_TRANSACTION') {
             $eventType = strtoupper((string) ($payload['eventType'] ?? ''));
             if (str_contains($eventType, 'REFUND') || str_contains($eventType, 'REVERS') || str_contains($eventType, 'REJECT')) {
                 $ref = (string) (data_get($payload, 'eventData.paymentReference') ?? DB::table('deposits')->where('gateway','monnify')->where('gateway_reference',(string) data_get($payload,'eventData.transactionReference',''))->value('reference') ?? '');
-                if ($ref !== '') $posting->flagUnderReview($gateway, $ref, 'Monnify sent a refund, reversal or rejected-payment notification.', ['event_type' => $eventType]);
+                if ($ref !== '' && $signatureValid) $posting->flagUnderReview($gateway, $ref, 'Monnify sent a refund, reversal or rejected-payment notification.', ['event_type' => $eventType], true);
             }
             return response()->json(['received' => true]);
         }
@@ -173,7 +173,7 @@ final class DepositController
         $record = DB::table('deposits')->where('id', $deposit)->first();
         abort_unless($record, 404);
         abort_if($record->ledger_journal_id !== null, 409, 'This deposit already has a credit journal. Reversal review is required; do not credit it again.');
-        abort_unless(in_array($record->status, ['pending', 'under_review', 'initiated'], true), 409, 'Only pending or under-review deposits can be reverified.');
+        abort_unless(in_array($record->status, ['pending', 'under_review', 'initiated', 'failed'], true), 409, 'Only pending, under-review or failed deposits can be reverified.');
         try { $verified = $gateways->for($record->gateway)->verify($record->reference); }
         catch (Throwable $exception) { report($exception); return back()->withErrors(['deposit' => 'The gateway verification request failed. The deposit remains unchanged.']); }
         $eventId = 'admin-reverify-'.hash('sha256', $record->gateway.'|'.$record->reference.'|'.json_encode($verified));
@@ -202,4 +202,18 @@ final class DepositController
         return back()->withErrors(['deposit' => 'The provider response did not exactly match this deposit. It remains under review and has not been credited.']);
     }
 
+
+    /** Finance-only: clear a refund/dispute credit block after investigation. */
+    public function clearReview(int $deposit, Request $request, DepositPostingService $posting, \App\Services\AuditLogger $audit): RedirectResponse
+    {
+        abort_unless($request->user()->hasAnyRole(['super-admin', 'finance-admin']), 403);
+        $data = $request->validate(['reason' => ['required', 'string', 'min:8', 'max:500']]);
+        try {
+            $posting->clearReviewBlock($deposit, (int) $request->user()->id, $data['reason']);
+        } catch (Throwable $exception) {
+            return back()->withErrors(['deposit' => $exception->getMessage()]);
+        }
+        $audit->record('deposit.review_block_cleared', null, 'deposits', (string) $deposit, $data['reason'], []);
+        return back()->with('status', 'Review block cleared. Re-verify the deposit to credit it if the gateway confirms payment.');
+    }
 }

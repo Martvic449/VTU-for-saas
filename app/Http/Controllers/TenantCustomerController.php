@@ -14,6 +14,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use RuntimeException;
+use Throwable;
 
 final class TenantCustomerController
 {
@@ -26,15 +27,17 @@ final class TenantCustomerController
     public function register(Request $request, WalletProvisioningService $wallets): RedirectResponse
     {
         $tenant = $request->attributes->get('tenant'); abort_unless($tenant && $tenant->status === 'active', 404);
-        $data = $request->validate(['name' => ['required','string','max:160'], 'email' => ['required','email','max:190','unique:users,email'], 'password' => ['required','string','min:12','confirmed']]);
+        if ($request->filled('email')) $request->merge(['email' => strtolower(trim((string) $request->input('email')))]);
+        $data = $request->validate(['name' => ['required','string','max:160'], 'email' => ['required','email','max:190','unique:users,email'], 'password' => ['required','string','min:12','max:128','confirmed']]);
         $user = DB::transaction(function () use ($data, $tenant, $wallets): User {
-            $user = User::create($data + ['status' => 'active']);
+            $user = User::create($data); $user->forceFill(['status' => 'active'])->save();
             $user->assignRole('customer');
             $customerId = DB::table('tenant_customers')->insertGetId(['tenant_id' => $tenant->id, 'user_id' => $user->id, 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
             $wallets->create('tenant_customer', (int) $customerId, (int) $tenant->id);
             return $user;
         }, 3);
-        Auth::login($user); $request->session()->regenerate(); $user->sendEmailVerificationNotification();
+        Auth::login($user); $request->session()->regenerate();
+        try { $user->sendEmailVerificationNotification(); } catch (Throwable $exception) { report($exception); }
         return redirect()->route('verification.notice')->with('status', 'Verify your email to activate your customer account with '.$tenant->name.'.');
     }
 
@@ -59,7 +62,7 @@ final class TenantCustomerController
         $wallet = DB::table('wallets')->where('owner_type', 'tenant_customer')->where('owner_id', $customer->id)->where('tenant_id', $tenant->id)->where('status', 'active')->first();
         abort_unless($wallet, 409, 'Your reseller wallet is not available.');
         $balance = $balances->availableMinor((int) $wallet->id);
-        $transactions = DB::table('transactions')->where('wallet_id', $wallet->id)->latest()->limit(15)->get();
+        $transactions = app(\App\Services\Transactions\FulfilmentPresenter::class)->present(DB::table('transactions')->where('wallet_id', $wallet->id)->latest()->limit(15)->get());
         $deposits = DB::table('deposits')->where('wallet_id', $wallet->id)->latest()->limit(10)->get();
         $paymentGateways = $tenant->status === 'active' && $entitlements->allows((int) $tenant->id, 'vtu_enabled') ? app(\App\Services\Payments\PaymentGatewayRegistry::class)->enabled() : [];
         $services = $tenant->status === 'active' && $entitlements->allows((int) $tenant->id, 'vtu_enabled') ? DB::table('service_catalogue')->where('status', 'active')->orderBy('category')->orderBy('name')->get() : collect();

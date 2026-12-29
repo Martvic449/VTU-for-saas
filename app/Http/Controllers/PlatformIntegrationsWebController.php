@@ -51,8 +51,8 @@ final class PlatformIntegrationsWebController
         if (! empty($data['reference'])) {
             $needle = $data['reference'];
             $query->where(function ($filter) use ($needle): void {
-                $filter->where('tx.reference', 'like', '%'.$needle.'%')
-                    ->orWhere('attempts.provider_reference', 'like', '%'.$needle.'%');
+                $filter->where('tx.reference', 'like', '%'.addcslashes($needle, '%_\\').'%')
+                    ->orWhere('attempts.provider_reference', 'like', '%'.addcslashes($needle, '%_\\').'%');
             });
         }
         return view('platform.supplier-transactions', [
@@ -151,9 +151,8 @@ final class PlatformIntegrationsWebController
                 try { $urlPolicy->assertPublicHttps($settings[$field]); }
                 catch (InvalidArgumentException $exception) { return back()->withErrors([$field => $exception->getMessage()])->withInput(); }
             }
-            abort_unless(is_string($settings['response_status_path'] ?? null) && $settings['response_status_path'] !== ''
-                && ! empty($settings['purchase_fields']) && ! empty($settings['requery_fields'])
-                && ! empty($settings['success_statuses']) && ! empty($settings['failed_statuses']), 422, 'Configured HTTP requires exact request/response mappings and terminal status values.');
+            abort_unless($this->configuredSettingsValid($settings), 422,
+                'Configured HTTP requires exact request/response mappings, terminal status values and safe header/method/timeout settings.');
         }
         $provider = Provider::create(['code' => strtolower($data['code']), 'name' => $data['name'], 'adapter' => $data['adapter'],
             'environment' => $data['environment'], 'status' => 'inactive', 'credentials_encrypted' => $credentials, 'settings' => $settings]);
@@ -181,6 +180,9 @@ final class PlatformIntegrationsWebController
         $mappingObject = isset($data['mapping_json']) && trim($data['mapping_json']) !== '' ? json_decode($data['mapping_json']) : (object) [];
         abort_unless(is_object($mappingObject),422,'Provider mapping must be a JSON object.');
         $mapping = (array) $mappingObject;
+        // Catalogue provenance can only be earned via the catalogue workflow,
+        // never asserted through manual mapping JSON.
+        unset($mapping['catalogue_verified_at'], $mapping['catalogue_snapshot']);
         DB::table('provider_services')->insert(['provider_id'=>$data['provider_id'],'service_catalogue_id'=>$data['service_catalogue_id'],'provider_product_code'=>$data['provider_product_code'],'status'=>'inactive','priority'=>$data['priority'],'mapping'=>json_encode($mapping),'created_at'=>now(),'updated_at'=>now()]);
         $audit->record('provider.mapping_created',null,'provider_services',null,'Provider mapping created inactive');
         return back()->with('status','Provider mapping created inactive.');
@@ -198,6 +200,15 @@ final class PlatformIntegrationsWebController
         if ($type === 'provider' && $data['status'] === 'active') {
             abort_unless($record->credentials_encrypted && $record->settings, 409, 'Provider credentials and endpoint settings are required.');
             abort_unless($record->environment === config('providers.environment', 'sandbox'), 409, 'Provider environment does not match the platform execution environment.');
+            if ($record->adapter === 'configured_http') {
+                $settings = is_array($record->settings) ? $record->settings : (json_decode($record->settings ?: '{}', true) ?: []);
+                abort_unless($this->configuredSettingsValid($settings), 409,
+                    'Configured HTTP settings are incomplete or unsafe. Configure exact mappings, terminal statuses and safe headers before activation.');
+                foreach (['purchase_url', 'requery_url'] as $field) {
+                    try { app(WebhookUrlPolicy::class)->assertPublicHttps((string) ($settings[$field] ?? '')); }
+                    catch (InvalidArgumentException $exception) { abort(409, $exception->getMessage()); }
+                }
+            }
             if ($record->adapter === 'smeplug') {
                 $settings = is_array($record->settings) ? $record->settings : (json_decode($record->settings ?: '{}', true) ?: []);
                 abort_unless(! empty($settings['response_status_path']) && ! empty($settings['response_reference_path'])
@@ -207,7 +218,15 @@ final class PlatformIntegrationsWebController
             abort_unless(($data['environment_verified'] ?? null) === '1' || ($data['environment_verified'] ?? null) === true, 422, 'Confirm that this provider environment has been tested against the supplier documentation.');
         }
         if ($type === 'provider' && $data['status'] === 'active') {
-            abort_unless(DB::table('integration_test_runs')->where('provider_id',$record->id)->where('environment',$record->environment)->orderByDesc('created_at')->value('outcome') === 'passed', 409, 'The most recent supplier sandbox test must have passed before activating this provider connection.');
+            // Catalogue discovery is sandbox-only by design. A provider
+            // verified in sandbox and then promoted to live (same record,
+            // credentials replaced, mappings deactivated for review) may
+            // therefore rely on its passed sandbox catalogue test; a live
+            // record with no sandbox verification may not activate.
+            $latestTest = DB::table('integration_test_runs')->where('provider_id',$record->id)
+                ->whereIn('environment', array_unique([$record->environment, 'sandbox']))
+                ->orderByDesc('id')->first();
+            abort_unless($latestTest && $latestTest->outcome === 'passed' && (int) $latestTest->item_count > 0, 409, 'The most recent supplier sandbox catalogue test must have passed with actual items before activating this provider connection.');
         }
         if ($type === 'mapping' && $data['status'] === 'active') {
             $mappingPrice = DB::table('pricing_rules')->where('service_catalogue_id',$record->service_catalogue_id)
@@ -272,7 +291,7 @@ final class PlatformIntegrationsWebController
         if ($providerServiceId !== null) abort_unless(DB::table('provider_services')->where('id',$providerServiceId)->where('service_catalogue_id',$data['service_catalogue_id'])->exists(),422,'The supplier mapping must belong to the selected service.');
         $overlap=DB::table('pricing_rules')->where('service_catalogue_id',$data['service_catalogue_id'])->where('status','active')->where(function($q)use($tenantId){$tenantId===null?$q->whereNull('tenant_id'):$q->where('tenant_id',$tenantId);})->where(function($q)use($providerServiceId){$providerServiceId===null?$q->whereNull('provider_service_id'):$q->where('provider_service_id',$providerServiceId);})->where('effective_from','<',$data['effective_until'] ?? '9999-12-31 23:59:59')->where(function($q)use($data){$q->whereNull('effective_until')->orWhere('effective_until','>',$data['effective_from']);})->exists();
         abort_if($overlap,422,'An active pricing rule already overlaps this effective period for this service and tenant. End or deactivate the existing rule first.');
-        DB::table('pricing_rules')->insert($data+['currency'=>'NGN','status'=>'active','effective_until'=>null,'created_at'=>now(),'updated_at'=>now()]);
+        DB::table('pricing_rules')->insert($data+['currency'=>'NGN','status'=>'active','created_at'=>now(),'updated_at'=>now()]);
         $audit->record('pricing_rule.created',$tenantId,'pricing_rules',null,'Pricing rule created',['service_catalogue_id'=>$data['service_catalogue_id'],'sell_minor'=>$data['sell_minor']]);
         return back()->with('status','Pricing rule created.');
     }
@@ -307,12 +326,14 @@ final class PlatformIntegrationsWebController
         $record->forceFill(['name'=>$data['name'],'environment'=>$data['environment'],'credentials_encrypted'=>$credentials,
             'settings'=>$settings,'status'=>'inactive','last_health_check_at'=>null])->save();
 
-        // Credential or environment changes invalidate prior supplier-catalogue verification.
+        // Credential/environment changes deactivate mappings for review.
+        // Catalogue provenance is kept: it records that the supplier item was
+        // verified in sandbox, which is exactly the evidence a sandbox->live
+        // promotion relies on (catalogue discovery itself stays sandbox-only).
         $existingMappings = DB::table('provider_services')->where('provider_id', $record->id)->get();
         foreach ($existingMappings as $existingMapping) {
             $existingData = json_decode((string) ($existingMapping->mapping ?? '{}'), true);
             $existingData = is_array($existingData) ? $existingData : [];
-            unset($existingData['catalogue_verified_at'], $existingData['catalogue_snapshot']);
             DB::table('provider_services')->where('id', $existingMapping->id)->update([
                 'status' => 'inactive',
                 'mapping' => json_encode($existingData),
@@ -320,7 +341,7 @@ final class PlatformIntegrationsWebController
             ]);
         }
         $audit->record('provider.updated', null, Provider::class, (string)$record->id, 'Provider credentials or configuration updated; provider returned to inactive state', ['environment'=>$record->environment]);
-        return back()->with('status','Provider updated and deactivated. Run a fresh sandbox catalogue check before reactivation.');
+        return back()->with('status','Provider updated and deactivated with its mappings. Review pricing, then reactivate the provider and each mapping.');
     }
 
     public function inspectSupplierCatalogue(
@@ -385,7 +406,9 @@ final class PlatformIntegrationsWebController
                 'resource' => $resource,
                 'identifier' => $identifier,
                 'fetched_at' => now()->toIso8601String(),
-                'health_check_at' => $record->last_health_check_at?->toIso8601String(),
+                // MySQL timestamps have second precision; store/compare at that
+            // precision or the staleness check fails on microseconds.
+            'health_check_at' => $record->last_health_check_at?->format('Y-m-d H:i:s'),
                 'items' => $items,
                 'payload' => $payload,
             ];
@@ -419,7 +442,7 @@ final class PlatformIntegrationsWebController
         abort_unless($record->adapter === ($catalogue['adapter'] ?? null) && $record->environment === 'sandbox', 409,
             'The supplier connection changed after catalogue retrieval. Fetch the catalogue again.');
         abort_unless($record->last_health_check_at !== null
-            && $record->last_health_check_at->toIso8601String() === ($catalogue['health_check_at'] ?? null), 409,
+            && $record->last_health_check_at->format('Y-m-d H:i:s') === ($catalogue['health_check_at'] ?? null), 409,
             'This catalogue snapshot is stale because the supplier connection was checked or changed again. Fetch the catalogue again.');
         $item = $catalogue['items'][$data['item_index']] ?? null;
         abort_unless(is_array($item), 422, 'The selected supplier catalogue item is no longer available.');
@@ -505,7 +528,7 @@ final class PlatformIntegrationsWebController
         $data = $request->validate([
             'selected_items' => ['required', 'array', 'min:1', 'max:200'],
             'selected_items.*' => ['required', 'integer', 'min:0', 'distinct'],
-            'items' => ['required', 'array'],
+            'items' => ['required', 'array', 'max:200'],
         ]);
 
         $created = DB::transaction(function () use ($request, $provider, $data, $audit) {
@@ -598,4 +621,36 @@ final class PlatformIntegrationsWebController
         return back()->with('status','Pricing rule end date saved. Previous pricing remains in the audit/history record.');
     }
 
+    private function configuredSettingsValid(array $settings): bool
+    {
+        foreach (['response_status_path'] as $path) {
+            if (! is_string($settings[$path] ?? null) || trim($settings[$path]) === '') return false;
+        }
+        foreach (['response_reference_path','response_message_path','response_cost_path'] as $path) {
+            if (isset($settings[$path]) && (! is_string($settings[$path]) || trim($settings[$path]) === '')) return false;
+        }
+        foreach (['purchase_fields','requery_fields'] as $field) {
+            if (! is_array($settings[$field] ?? null) || $settings[$field] === []) return false;
+            foreach ($settings[$field] as $target => $source) {
+                if (! is_string($target) || $target === '' || preg_match('/[\r\n]/', $target)) return false;
+                if (! is_string($source) && ! is_scalar($source) && $source !== null) return false;
+            }
+        }
+        foreach (['success_statuses','failed_statuses'] as $field) {
+            if (! is_array($settings[$field] ?? null) || $settings[$field] === []) return false;
+            foreach ($settings[$field] as $status) if (! is_scalar($status) || (string) $status === '') return false;
+        }
+        foreach (['purchase_method','requery_method'] as $field) {
+            if (isset($settings[$field]) && ! in_array(strtoupper((string) $settings[$field]), ['GET','POST'], true)) return false;
+        }
+        foreach (['auth_header','idempotency_header'] as $field) {
+            if (isset($settings[$field]) && ! preg_match('/^[A-Za-z0-9-]+$/', (string) $settings[$field])) return false;
+        }
+        if (isset($settings['auth_prefix']) && preg_match('/[\r\n]/', (string) $settings['auth_prefix'])) return false;
+        foreach (['connect_timeout_seconds','timeout_seconds'] as $field) {
+            if (isset($settings[$field]) && (! is_numeric($settings[$field]) || (int) $settings[$field] < 1 || (int) $settings[$field] > 30)) return false;
+        }
+        if (isset($settings['response_cost_unit']) && ! in_array($settings['response_cost_unit'], ['kobo','naira'], true)) return false;
+        return true;
+    }
 }

@@ -105,7 +105,10 @@ final class PlatformOperationsController
         ]);
         abort_if($data['cost_minor'] > $data['sell_minor'], 422, 'Cost cannot exceed sell price.');
         $tenantId = $data['tenant_id'] ?? null;
-        $overlap = DB::table('pricing_rules')->where('service_catalogue_id', $data['service_catalogue_id'])->where('status', 'active')->where(function ($q) use ($tenantId) { $tenantId === null ? $q->whereNull('tenant_id') : $q->where('tenant_id', $tenantId); })->where(function ($q) use ($data) { $q->whereNull('effective_until')->orWhere('effective_until', '>', $data['effective_from']); })->exists();
+        // This API creates generic (non-mapping-specific) rules only, so it
+        // must overlap-check against generic rules in the same tenant scope,
+        // bounded by the new rule's own effective_until.
+        $overlap = DB::table('pricing_rules')->where('service_catalogue_id', $data['service_catalogue_id'])->where('status', 'active')->whereNull('provider_service_id')->where(function ($q) use ($tenantId) { $tenantId === null ? $q->whereNull('tenant_id') : $q->where('tenant_id', $tenantId); })->where('effective_from', '<', $data['effective_until'] ?? '9999-12-31 23:59:59')->where(function ($q) use ($data) { $q->whereNull('effective_until')->orWhere('effective_until', '>', $data['effective_from']); })->exists();
         abort_if($overlap, 422, 'An active pricing rule overlaps this effective period.');
         abort_if(isset($data['floor_minor']) && $data['sell_minor'] < $data['floor_minor'], 422, 'Sell price is below the configured floor.');
         abort_if(isset($data['ceiling_minor']) && $data['sell_minor'] > $data['ceiling_minor'], 422, 'Sell price exceeds the configured ceiling.');

@@ -30,7 +30,7 @@ final class HelpCentreController
             ->where('knowledge_articles.published_at', '<=', now())
             ->whereIn('knowledge_articles.audience', [$audience, 'both']);
         if ($request->filled('q')) {
-            $term = '%'.$request->string('q')->toString().'%';
+            $term = '%'.addcslashes($request->string('q')->toString(), '%_\\').'%';
             $query->where(function ($q) use ($term) { $q->where('knowledge_articles.title', 'like', $term)->orWhere('knowledge_articles.excerpt', 'like', $term)->orWhere('knowledge_articles.content', 'like', $term); });
         }
         if ($request->filled('category')) $query->where('knowledge_categories.slug', $request->string('category')->toString());
@@ -45,8 +45,14 @@ final class HelpCentreController
             ->where(function ($q) { $q->whereNull('starts_at')->orWhere('starts_at', '<=', now()); })
             ->where(function ($q) { $q->whereNull('ends_at')->orWhere('ends_at', '>=', now()); })
             ->where(function ($q) use ($request) { $q->whereNull('user_id')->orWhere('user_id', $request->user()->id); })
-            ->where(function ($q) use ($tenant) {
-                if ($tenant) $q->whereNull('tenant_id')->orWhere('tenant_id', $tenant->id);
+            ->where(function ($q) use ($tenant, $request) {
+                if (! $tenant) { $q->whereNull('tenant_id'); return; }
+                // Tenant-targeted announcements are for that tenant's own
+                // members/customers, not anyone browsing its hostname.
+                $belongs = DB::table('tenant_user')->where('tenant_id', $tenant->id)->where('user_id', $request->user()->id)->where('status', 'active')->exists()
+                    || DB::table('tenant_customers')->where('tenant_id', $tenant->id)->where('user_id', $request->user()->id)->where('status', 'active')->exists()
+                    || $request->user()->hasRole('super-admin');
+                if ($belongs) $q->whereNull('tenant_id')->orWhere('tenant_id', $tenant->id);
                 else $q->whereNull('tenant_id');
             })
             ->whereNotIn('id', $dismissed)
@@ -73,7 +79,8 @@ final class HelpCentreController
     public function feedback(Request $request, int $article): RedirectResponse
     {
         $data = $request->validate(['helpful' => ['required', 'boolean']]);
-        $record = DB::table('knowledge_articles')->where('id', $article)->where('status', 'published')->first();
+        $record = DB::table('knowledge_articles')->where('id', $article)->where('status', 'published')
+            ->whereNotNull('published_at')->where('published_at', '<=', now())->first();
         abort_unless($record, 404);
         abort_unless(in_array($record->audience, [$this->audience($request), 'both'], true), 404);
         DB::table('knowledge_article_feedback')->updateOrInsert(
@@ -174,9 +181,13 @@ final class HelpCentreController
 
     public function dismissAnnouncement(Request $request, int $announcement): RedirectResponse
     {
-        $dismissed = $request->session()->get('dismissed_announcements', []);
-        $dismissed[] = $announcement;
-        $request->session()->put('dismissed_announcements', array_values(array_unique($dismissed)));
+        $record = DB::table('platform_announcements')->where('id', $announcement)->first();
+        abort_unless($record, 404);
+        if (! empty($record->is_dismissible)) {
+            $dismissed = (array) $request->session()->get('dismissed_announcements', []);
+            $dismissed[] = $announcement;
+            $request->session()->put('dismissed_announcements', array_slice(array_values(array_unique($dismissed)), -100));
+        }
         return back();
     }
 }

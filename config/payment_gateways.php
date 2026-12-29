@@ -1,7 +1,7 @@
 <?php
 return [
     'default' => env('PAYMENT_GATEWAY_DEFAULT', 'paystack'),
-    'enabled' => array_values(array_filter(array_map('trim', explode(',', env('PAYMENT_GATEWAYS_ENABLED', 'paystack,opay,monnify'))))),
+    'enabled' => array_values(array_filter(array_map('trim', explode(',', env('PAYMENT_GATEWAYS_ENABLED', ''))))),
     'webhook_ip_allowlists' => [
         'paystack' => array_values(array_filter(array_map('trim', explode(',', env('PAYSTACK_WEBHOOK_IPS', ''))))),
         'opay' => array_values(array_filter(array_map('trim', explode(',', env('OPAY_WEBHOOK_IPS', ''))))),

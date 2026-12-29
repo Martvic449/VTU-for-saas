@@ -23,7 +23,7 @@ A modular monolith with clear boundaries: Identity/RBAC, Tenant/Domain, Audit, W
 - Named VTpass and SMEPlug adapters plus a generic configured HTTPS JSON transport. SMEPlug request contract is grounded in the supplied Postman collection; terminal response mapping still requires sandbox examples.
 - Direct-customer purchase UI, tenant purchase API and scoped developer purchase/status/balance APIs. Only catalogue services with active pricing and provider mapping are exposed.
 - Developer portal with sandbox client/key creation, display-once API secrets, revocation, webhooks and delivery history.
-- Tenant subscription plans and entitlements, with paid plan assignment held pending verified payment; KYC review, support tickets, risk review, audit log and transaction CSV export screens.
+- Tenant subscription plans and entitlements, with paid plan assignment held pending tenant-wallet payment, then lifecycle grace/expiry; KYC review, support tickets, risk review, audit log and transaction CSV export screens.
 - Ledger journal-balance reconciliation control, reconciliation history and operational runbooks.
 
 ## Not yet production-complete

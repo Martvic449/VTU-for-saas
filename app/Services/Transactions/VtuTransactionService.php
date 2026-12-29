@@ -70,6 +70,20 @@ final class VtuTransactionService
                 }
             }
             if ($sell <= 0 || $cost < 0 || $cost > $sell || $pricing->currency !== $wallet->currency || $platformPricing->currency !== $wallet->currency) throw new RuntimeException('The configured price is invalid for this wallet.');
+            // Bind any customer-supplied value amount to the reserved sell
+            // price. Adapters pass `amount` to suppliers in either naira or
+            // kobo depending on the supplier, so accept exactly the sell
+            // price in either unit and reject everything else: a buyer must
+            // never vend more value than they paid for.
+            if (isset($input['amount'])) {
+                if (! is_numeric($input['amount'])) throw new RuntimeException('Purchase amount is invalid.');
+                $amountValue = (float) $input['amount'];
+                $amountMinor = abs($amountValue * 100 - $sell) < 0.5 ? $sell : (abs($amountValue - $sell) < 0.5 ? $sell : null);
+                if ($amountMinor === null) throw new RuntimeException('Purchase amount does not match the price of this service.');
+            }
+            if (isset($input['quantity']) && (! is_numeric($input['quantity']) || (int) $input['quantity'] !== 1)) {
+                throw new RuntimeException('Only a quantity of one is supported per purchase.');
+            }
 
             $walletMapping = DB::table('wallet_ledger_accounts')->where('wallet_id', $walletId)->first();
             $suspense = DB::table('ledger_accounts')->where('code', 'PLATFORM_SUSPENSE_NGN')->first();
@@ -88,7 +102,7 @@ final class VtuTransactionService
                 'reference' => $reference, 'idempotency_key' => $idempotencyKey, 'request_fingerprint' => $fingerprint, 'status' => 'validated',
                 'sell_minor' => $sell, 'cost_minor' => $cost, 'currency' => $wallet->currency,
                 'input_snapshot' => json_encode($input),
-                'price_snapshot' => json_encode(['sell_minor' => $sell, 'cost_minor' => $cost, 'currency' => $wallet->currency, 'platform_price_rule_id' => $platformPricing->id, 'tenant_price_rule_id' => $tenantPricing?->id, 'floor_minor' => $platformPricing->floor_minor, 'ceiling_minor' => $platformPricing->ceiling_minor,
+                'price_snapshot' => json_encode(['sell_minor' => $sell, 'platform_sell_minor' => (int) $platformPricing->sell_minor, 'cost_minor' => $cost, 'currency' => $wallet->currency, 'platform_price_rule_id' => $platformPricing->id, 'tenant_price_rule_id' => $tenantPricing?->id, 'floor_minor' => $platformPricing->floor_minor, 'ceiling_minor' => $platformPricing->ceiling_minor,
                     'provider_id' => (int) $providerMapping->provider_id, 'provider_service_id' => (int) $providerMapping->provider_service_id,
                     'provider_product_code' => $providerMapping->provider_product_code,
                     'provider_mapping' => json_decode($providerMapping->mapping ?: '{}', true) ?: []]),
@@ -153,7 +167,7 @@ final class VtuTransactionService
                 ->where(function ($q) { $q->whereNull('effective_until')->orWhere('effective_until', '>', now()); })
                 ->where(function ($q) use ($providerServiceId) { $q->where('provider_service_id', $providerServiceId)->orWhereNull('provider_service_id'); })
                 ->orderByRaw('CASE WHEN provider_service_id IS NULL THEN 1 ELSE 0 END')->orderByDesc('effective_from')->first();
-            if (! $providerPrice || (int) $providerPrice->cost_minor > (int) $tx->sell_minor) throw new RuntimeException('Fallback supplier has no valid cost rule below the transaction sell price.');
+            if (! $providerPrice || $providerPrice->currency !== $tx->currency || (int) $providerPrice->cost_minor > (int) $tx->sell_minor) throw new RuntimeException('Fallback supplier has no valid cost rule below the transaction sell price.');
             $snapshot['cost_minor'] = (int) $providerPrice->cost_minor;
             $snapshot['provider_cost_rule_id'] = (int) $providerPrice->id;
             DB::table('transactions')->where('id', $transactionId)->update([
@@ -191,9 +205,9 @@ final class VtuTransactionService
         }, 3);
     }
 
-    public function settleSuccessful(int $transactionId, int $actualCostMinor): void
+    public function settleSuccessful(int $transactionId, int $actualCostMinor, ?array $fulfilment = null): void
     {
-        DB::transaction(function () use ($transactionId, $actualCostMinor): void {
+        DB::transaction(function () use ($transactionId, $actualCostMinor, $fulfilment): void {
             $tx = DB::table('transactions')->where('id', $transactionId)->lockForUpdate()->first();
             if (! $tx || ! in_array($tx->status, ['submitted', 'pending'], true)) throw new RuntimeException('Only submitted or pending transactions can be settled.');
             if ($actualCostMinor < 0 || $actualCostMinor > (int) $tx->sell_minor) throw new RuntimeException('Provider cost is outside the permitted transaction amount.');
@@ -211,10 +225,16 @@ final class VtuTransactionService
                 $lines[] = ['account_id' => (int) $payable->id, 'side' => 'credit', 'amount_minor' => $actualCostMinor];
             }
             $journalId = $this->ledger->post('vtu.settlement', $tx->currency, $lines, 'SET-'.$tx->reference, null, 'Successful VTU transaction settlement');
-            DB::table('transactions')->where('id', $transactionId)->update([
+            $update = [
                 'status' => 'successful', 'cost_minor' => $actualCostMinor, 'settlement_journal_id' => $journalId,
                 'completed_at' => now(), 'updated_at' => now(),
-            ]);
+            ];
+            if ($fulfilment !== null && $fulfilment !== []) {
+                // Bearer instrument (electricity token / exam PIN): encrypted at rest.
+                $update['fulfilment_data'] = encrypt(json_encode($fulfilment));
+            }
+            DB::table('transactions')->where('id', $transactionId)->update($update);
+            $this->creditTenantMarkup($tx);
             DB::table('transaction_attempts')->where('transaction_id', $transactionId)->where('attempt_number', DB::table('transaction_attempts')->where('transaction_id', $transactionId)->max('attempt_number'))->update(['status' => 'successful', 'finished_at' => now(), 'updated_at' => now()]);
             $this->webhooks->dispatch('transaction.successful', ['reference' => $tx->reference, 'status' => 'successful', 'amount_minor' => (int) $tx->sell_minor, 'currency' => $tx->currency], $tx->tenant_id ? (int) $tx->tenant_id : null);
         }, 3);
@@ -235,5 +255,79 @@ final class VtuTransactionService
             DB::table('transaction_attempts')->where('transaction_id', $transactionId)->where('attempt_number', DB::table('transaction_attempts')->where('transaction_id', $transactionId)->max('attempt_number'))->update(['status' => 'failed', 'error_message' => $reason, 'finished_at' => now(), 'updated_at' => now()]);
             $this->webhooks->dispatch('transaction.failed', ['reference' => $tx->reference, 'status' => 'failed', 'reason' => $reason], $tx->tenant_id ? (int) $tx->tenant_id : null);
         }, 3);
+    }
+
+    /**
+     * Reseller markup: when a tenant customer buys at the tenant's sell price
+     * above the platform sell price, the difference is the tenant's earnings.
+     * Settlement credited the full sell price to platform revenue, so move the
+     * markup from revenue to the tenant wallet liability and record a paid
+     * commission. Runs inside the settlement transaction; the unique journal
+     * reference makes it exactly-once.
+     */
+    private function creditTenantMarkup(object $tx): void
+    {
+        if (! $tx->tenant_id) return;
+        $snapshot = json_decode($tx->price_snapshot, true) ?: [];
+        $platformSell = (int) ($snapshot['platform_sell_minor'] ?? $tx->sell_minor);
+        $markup = (int) $tx->sell_minor - $platformSell;
+        if ($markup <= 0) return;
+        $wallet = DB::table('wallets')->where('id', $tx->wallet_id)->first();
+        if (! $wallet || $wallet->owner_type !== 'tenant_customer') return;
+        $tenantWallet = DB::table('wallets')->where('owner_type', 'tenant')->where('owner_id', $tx->tenant_id)->where('tenant_id', $tx->tenant_id)->where('currency', $tx->currency)->first();
+        if (! $tenantWallet) return;
+        $mapping = DB::table('wallet_ledger_accounts')->where('wallet_id', $tenantWallet->id)->first();
+        $revenue = DB::table('ledger_accounts')->where('code', 'SERVICE_REVENUE_NGN')->first();
+        if (! $mapping || ! $revenue) throw new RuntimeException('Tenant markup accounts are not configured.');
+        $journalId = $this->ledger->post('commission.tenant_markup', $tx->currency, [
+            ['account_id' => (int) $revenue->id, 'side' => 'debit', 'amount_minor' => $markup],
+            ['account_id' => (int) $mapping->ledger_account_id, 'side' => 'credit', 'amount_minor' => $markup],
+        ], 'COM-'.$tx->reference, null, 'Tenant reseller markup');
+        DB::table('commissions')->insertOrIgnore([
+            'tenant_id' => (int) $tx->tenant_id, 'transaction_id' => (int) $tx->id,
+            'beneficiary_user_id' => null, 'amount_minor' => $markup, 'currency' => $tx->currency,
+            'status' => 'paid', 'calculation_version' => 'tenant-markup-v1',
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+    }
+
+    /**
+     * Audited manual resolution for transactions stuck pending/submitted with
+     * no supplier reference (ambiguous outcome). Finance/operations settle or
+     * refund based on supplier evidence; the ledger movements are identical
+     * to the automatic paths and remain exactly-once.
+     */
+    public function manualResolve(int $transactionId, string $outcome, int $actorId, string $evidence): void
+    {
+        if (! in_array($outcome, ['successful', 'failed'], true)) throw new RuntimeException('Manual resolution outcome must be successful or failed.');
+        if (strlen(trim($evidence)) < 8) throw new RuntimeException('Manual resolution requires an evidence note.');
+        $tx = DB::table('transactions')->where('id', $transactionId)->first();
+        if (! $tx || ! in_array($tx->status, ['pending', 'submitted', 'reserved'], true)) {
+            throw new RuntimeException('Only pending, submitted or reserved transactions can be manually resolved.');
+        }
+        if ($outcome === 'successful') {
+            if ($tx->status === 'reserved') throw new RuntimeException('A reserved transaction was never submitted; it cannot be settled as successful.');
+            $this->settleSuccessful($transactionId, (int) $tx->cost_minor);
+        } else {
+            // Refund path requires a confirmed-failed attempt for reserved
+            // transactions; for pending/submitted the operator's evidence
+            // stands in for supplier confirmation.
+            if ($tx->status === 'reserved'
+                && ! DB::table('transaction_attempts')->where('transaction_id', $transactionId)->where('status', 'failed')->exists()) {
+                DB::transaction(function () use ($transactionId): void {
+                    $locked = DB::table('transactions')->where('id', $transactionId)->lockForUpdate()->first();
+                    if ($locked && $locked->status === 'reserved') {
+                        DB::table('transactions')->where('id', $transactionId)->update(['status' => 'pending', 'updated_at' => now()]);
+                        DB::table('transaction_attempts')->insert([
+                            'transaction_id' => $transactionId, 'provider_id' => $locked->provider_id,
+                            'attempt_number' => (int) DB::table('transaction_attempts')->where('transaction_id', $transactionId)->max('attempt_number') + 1,
+                            'status' => 'failed', 'error_message' => 'Manual resolution: never dispatched',
+                            'started_at' => now(), 'finished_at' => now(), 'created_at' => now(), 'updated_at' => now(),
+                        ]);
+                    }
+                }, 3);
+            }
+            $this->settleFailed($transactionId, 'Manual resolution by operator: '.trim($evidence));
+        }
     }
 }

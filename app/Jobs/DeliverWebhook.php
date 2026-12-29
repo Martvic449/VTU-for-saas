@@ -41,12 +41,25 @@ final class DeliverWebhook implements ShouldQueue
             $delivery->update(['status' => 'abandoned', 'updated_at' => now()]);
             return;
         }
-        $secret = (string) $endpoint->secret_encrypted;
+        try {
+            $secret = (string) $endpoint->secret_encrypted;
+            if ($secret === '') throw new \RuntimeException('Webhook signing secret could not be decrypted.');
+        } catch (Throwable $exception) {
+            report($exception);
+            $this->retryOrAbandon($delivery->fresh());
+            return;
+        }
         try {
             $urlOptions = $urlPolicy->assertPublicHttps($endpoint->url);
         } catch (Throwable $exception) {
-            $delivery->update(['status' => 'abandoned', 'updated_at' => now()]);
             report($exception);
+            // DNS resolution failure can be transient; policy violations
+            // (private address, non-HTTPS, bad port) are permanent.
+            if (str_contains($exception->getMessage(), 'could not be resolved')) {
+                $this->retryOrAbandon($delivery->fresh());
+            } else {
+                $delivery->update(['status' => 'abandoned', 'next_attempt_at' => null, 'updated_at' => now()]);
+            }
             return;
         }
 
@@ -76,10 +89,10 @@ final class DeliverWebhook implements ShouldQueue
             $delivery->update(['status' => 'abandoned', 'next_attempt_at' => null, 'updated_at' => now()]);
             return;
         }
-        $delay = $this->backoff((int) $delivery->attempts);
+        $delay = $this->retryDelay((int) $delivery->attempts);
         $delivery->update(['status' => 'retrying', 'next_attempt_at' => now()->addSeconds($delay), 'updated_at' => now()]);
         self::dispatch($delivery->id)->delay(now()->addSeconds($delay));
     }
 
-    private function backoff(int $attempt): int { return min(3600, 30 * (2 ** max(0, $attempt - 1))); }
+    private function retryDelay(int $attempt): int { return min(3600, 30 * (2 ** max(0, $attempt - 1))); }
 }

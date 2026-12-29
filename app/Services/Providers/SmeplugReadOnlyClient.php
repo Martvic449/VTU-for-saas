@@ -28,7 +28,7 @@ final class SmeplugReadOnlyClient
         $token = is_array($credentials) ? (string) ($credentials['api_token'] ?? $credentials['private_key'] ?? '') : '';
         if ($token === '') throw new RuntimeException('SMEPlug private key is not configured.');
 
-        $response = Http::withToken($token)->acceptJson()->connectTimeout(5)->timeout(20)->get(self::BASE_URL.$path);
+        $response = Http::withoutRedirecting()->withToken($token)->acceptJson()->connectTimeout(5)->timeout(20)->get(self::BASE_URL.$path);
         if (! $response->successful() || ! is_array($response->json())) {
             throw new RuntimeException('SMEPlug '.$resource.' request failed with HTTP '.$response->status().'.');
         }

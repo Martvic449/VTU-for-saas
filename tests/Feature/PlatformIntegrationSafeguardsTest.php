@@ -15,7 +15,7 @@ class PlatformIntegrationSafeguardsTest extends TestCase
 
         $this->assertStringContainsString("Schema::create('integration_test_runs'", $migration);
         $this->assertStringContainsString("'integration_test_runs'", $controller);
-        $this->assertStringContainsString("value('outcome') === 'passed'", $controller);
+        $this->assertStringContainsString("latestTest->outcome === 'passed'", $controller);
         $this->assertStringContainsString('Supplier integration test history', $view);
     }
 

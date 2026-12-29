@@ -22,19 +22,22 @@ if [[ ! -f artisan || ! -f vendor/autoload.php ]]; then
     exit 1
 fi
 
-if [[ ! -d storage/framework || ! -w storage/framework ]]; then
-    echo "storage/framework must exist and be writable." >&2
+for dir in storage/framework storage/logs bootstrap/cache; do
+    if [[ ! -d "$dir" || ! -w "$dir" ]]; then
+        echo "$dir must exist and be writable."
+        exit 1
+    fi
+done
+
+if ! command -v flock >/dev/null 2>&1; then
+    echo "The flock utility is required to prevent overlapping queue workers on shared hosting."
     exit 1
 fi
 
 # Run due scheduled tasks first. This dispatches reserved transactions and
-# recovers due webhook deliveries into the database queue.
-"$PHP_BIN" artisan schedule:run --no-interaction
-
-if ! command -v flock >/dev/null 2>&1; then
-    echo "The flock utility is required to prevent overlapping queue workers on shared hosting." >&2
-    exit 1
-fi
+# recovers due webhook deliveries into the database queue. A scheduler
+# failure must not prevent draining already-queued jobs this tick.
+"$PHP_BIN" artisan schedule:run --no-interaction || echo "Scheduler run failed; continuing to queue worker." >&2
 
 # The lock is automatically released if the worker exits or the cron process
 # is terminated. A second cron tick skips queue processing while one is active.

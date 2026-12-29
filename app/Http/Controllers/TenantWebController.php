@@ -25,12 +25,18 @@ final class TenantWebController
         $tenant = $this->ownerTenant($request);
         $wallet = DB::table('wallets')->where('owner_type', 'tenant')->where('owner_id', $tenant->id)->where('currency', 'NGN')->first();
         $balance = $wallet ? $balances->availableMinor((int) $wallet->id) : 0;
-        $transactions = $wallet ? DB::table('transactions')->where('tenant_id', $tenant->id)->latest()->limit(10)->get() : collect();
+        $transactions = app(\App\Services\Transactions\FulfilmentPresenter::class)->present(DB::table('transactions')->where('tenant_id', $tenant->id)->latest()->limit(10)->get());
         $deposits = $wallet ? DB::table('deposits')->where('wallet_id', $wallet->id)->latest()->limit(10)->get() : collect();
         $paymentGateways = $tenant->status === 'active' && $entitlements->allows((int) $tenant->id, 'vtu_enabled') ? app(\App\Services\Payments\PaymentGatewayRegistry::class)->enabled() : [];
         $customerCount = DB::table('tenant_customers')->where('tenant_id', $tenant->id)->where('status', 'active')->count();
         $pendingTransactions = DB::table('transactions')->where('tenant_id', $tenant->id)->whereIn('status', ['reserved', 'submitted', 'pending'])->count();
-        return view('tenant.dashboard', compact('tenant', 'wallet', 'balance', 'transactions', 'deposits', 'paymentGateways', 'customerCount', 'pendingTransactions'));
+        $subscriptions = DB::table('subscriptions')->join('plans', 'plans.id', '=', 'subscriptions.plan_id')
+            ->where('subscriptions.tenant_id', $tenant->id)
+            ->select('subscriptions.*', 'plans.name as plan_name', 'plans.price_minor', 'plans.billing_interval')
+            ->orderByDesc('subscriptions.created_at')->limit(10)->get();
+        $isOwner = DB::table('tenant_user')->where('tenant_id', $tenant->id)->where('user_id', $request->user()->id)
+            ->where('status', 'active')->where('role', 'tenant-owner')->exists();
+        return view('tenant.dashboard', compact('tenant', 'wallet', 'balance', 'transactions', 'deposits', 'paymentGateways', 'customerCount', 'pendingTransactions', 'subscriptions', 'isOwner'));
     }
 
     public function customers(Request $request)
@@ -43,7 +49,7 @@ final class TenantWebController
             ->when($request->filled('q'), function ($query) use ($request) {
                 $term = trim((string) $request->query('q'));
                 $query->where(function ($where) use ($term) {
-                    $where->where('users.name', 'like', '%'.$term.'%')->orWhere('users.email', 'like', '%'.$term.'%');
+                    $where->where('users.name', 'like', '%'.addcslashes($term, '%_\\').'%')->orWhere('users.email', 'like', '%'.addcslashes($term, '%_\\').'%');
                 });
             })
             ->orderByDesc('tenant_customers.created_at')->paginate(25)->withQueryString();

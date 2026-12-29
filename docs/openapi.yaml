@@ -104,14 +104,14 @@ paths:
   /tenants/{tenant}/api-clients:
     post:
       security: [{ sanctum: [] }]
-      summary: Create a sandbox API client for an active tenant
+      summary: Create an environment-bound API client for an active tenant
       parameters:
         - in: path
           name: tenant
           required: true
           schema: { type: integer }
       responses:
-        '201': { description: Sandbox API client created }
+        '201': { description: API client created; live clients require the platform live environment }
   /developer/account:
     get:
       security: [{ developerKey: [] }]
@@ -235,6 +235,204 @@ paths:
       responses:
         '201': { description: Endpoint created and signing secret returned once }
         '422': { description: Invalid or non-public HTTPS destination }
+  /auth/logout:
+    post:
+      security: [{ sanctum: [] }]
+      summary: Revoke the current Sanctum token
+      responses:
+        '200': { description: Logged out }
+  /auth/mfa/setup:
+    post:
+      security: [{ sanctum: [] }]
+      summary: Start TOTP MFA setup with an mfa:setup token; secret returned once for enrollment
+      responses:
+        '200': { description: TOTP secret and otpauth URI }
+        '409': { description: MFA already enabled }
+  /auth/mfa/confirm:
+    post:
+      security: [{ sanctum: [] }]
+      summary: Confirm TOTP MFA and receive one-time recovery codes
+      responses:
+        '200': { description: MFA enabled; full token and recovery codes returned once }
+        '422': { description: Invalid authenticator code }
+  /tenant:
+    get:
+      security: [{ sanctum: [] }]
+      summary: Current verified-hostname tenant
+      responses:
+        '200': { description: Tenant summary }
+        '404': { description: No tenant resolved for this hostname }
+  /platform/domains/{domain}/verify-platform-domain:
+    post:
+      security: [{ sanctum: [] }]
+      summary: Verify a platform-owned tenant subdomain after DNS confirmation
+      parameters:
+        - in: path
+          name: domain
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: Platform domain verified }
+        '403': { description: Platform role and mfa:verified ability required }
+  /platform/domains/{domain}/tls:
+    patch:
+      security: [{ sanctum: [] }]
+      summary: Mark tenant domain TLS active after certificate validation
+      parameters:
+        - in: path
+          name: domain
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: TLS status updated }
+        '403': { description: Platform role and mfa:verified ability required }
+  /tenants/{tenant}/domains/{domain}/reissue:
+    post:
+      security: [{ sanctum: [] }]
+      summary: Reissue an expired custom-domain DNS TXT challenge
+      parameters:
+        - in: path
+          name: tenant
+          required: true
+          schema: { type: integer }
+        - in: path
+          name: domain
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: New DNS challenge issued }
+        '403': { description: Active tenant owner membership required }
+  /tenants/{tenant}/api-clients/{client}/keys:
+    post:
+      security: [{ sanctum: [] }]
+      summary: Create a scoped API key with optional expiry; secret returned once
+      parameters:
+        - in: path
+          name: tenant
+          required: true
+          schema: { type: integer }
+        - in: path
+          name: client
+          required: true
+          schema: { type: integer }
+      responses:
+        '201': { description: API key created }
+        '422': { description: Validation or active-key limit error }
+  /tenants/{tenant}/api-clients/{client}/keys/{key}:
+    delete:
+      security: [{ sanctum: [] }]
+      summary: Revoke an owned API key
+      parameters:
+        - in: path
+          name: tenant
+          required: true
+          schema: { type: integer }
+        - in: path
+          name: client
+          required: true
+          schema: { type: integer }
+        - in: path
+          name: key
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: API key revoked }
+        '404': { description: Client or key not found in tenant scope }
+        '409': { description: Key already revoked }
+  /tenants/{tenant}/subscriptions/{subscription}/pay:
+    post:
+      security: [{ sanctum: [] }]
+      summary: Pay a pending subscription from the tenant wallet exactly once
+      parameters:
+        - in: path
+          name: tenant
+          required: true
+          schema: { type: integer }
+        - in: path
+          name: subscription
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm: { type: boolean, enum: [true] }
+      responses:
+        '200': { description: Subscription active or already paid }
+        '403': { description: Active tenant owner membership required }
+        '422': { description: Insufficient wallet balance or subscription not payable }
+  /tenants/{tenant}/webhooks/{endpoint}:
+    patch:
+      security: [{ sanctum: [] }]
+      summary: Update an owned webhook URL, events or status with an audit reason
+      parameters:
+        - in: path
+          name: tenant
+          required: true
+          schema: { type: integer }
+        - in: path
+          name: endpoint
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: Webhook updated }
+        '422': { description: Invalid event, URL or missing reason }
+    delete:
+      security: [{ sanctum: [] }]
+      summary: Deactivate an owned webhook and abandon pending deliveries
+      parameters:
+        - in: path
+          name: tenant
+          required: true
+          schema: { type: integer }
+        - in: path
+          name: endpoint
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: Webhook deactivated; delivery history retained }
+  /tenants/{tenant}/webhooks/{endpoint}/rotate-secret:
+    post:
+      security: [{ sanctum: [] }]
+      summary: Rotate webhook signing secret; new secret returned once
+      parameters:
+        - in: path
+          name: tenant
+          required: true
+          schema: { type: integer }
+        - in: path
+          name: endpoint
+          required: true
+          schema: { type: integer }
+      responses:
+        '200': { description: New signing secret }
+  /tenants/{tenant}/webhooks/{endpoint}/test:
+    post:
+      security: [{ sanctum: [] }]
+      summary: Queue a signed webhook.test delivery
+      parameters:
+        - in: path
+          name: tenant
+          required: true
+          schema: { type: integer }
+        - in: path
+          name: endpoint
+          required: true
+          schema: { type: integer }
+      responses:
+        '202': { description: Test delivery queued }
+        '409': { description: Endpoint is inactive }
+  /developer/services:
+    get:
+      security: [{ developerKey: [] }]
+      summary: List active purchasable services and sell prices for this client environment
+      responses:
+        '200': { description: Service discovery list without cost or provider secrets }
+
 components:
   securitySchemes:
     sanctum:

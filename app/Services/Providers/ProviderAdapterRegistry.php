@@ -4,7 +4,6 @@ namespace App\Services\Providers;
 
 use App\Contracts\Providers\VtuProvider;
 use App\Models\Provider;
-use InvalidArgumentException;
 
 /** Resolves only explicitly registered adapters; configuration cannot select arbitrary PHP classes. */
 final class ProviderAdapterRegistry
@@ -19,7 +18,7 @@ final class ProviderAdapterRegistry
     public function for(Provider $provider): VtuProvider
     {
         $class = $this->adapters[$provider->adapter] ?? null;
-        if (! $class) throw new InvalidArgumentException('The configured provider adapter is not registered.');
+        if (! $class) throw new ProviderDispatchException('The configured provider adapter is not registered.');
         return new $class($provider);
     }
 }

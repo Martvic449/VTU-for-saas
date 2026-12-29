@@ -14,12 +14,26 @@ final class TotpService
 
     public function verify(string $secret, string $code, ?int $timestamp = null, int $window = 1): bool
     {
-        if (! preg_match('/^\d{6}$/', $code)) return false;
+        return $this->verifyWithCounter($secret, $code, $timestamp, $window) !== null;
+    }
+
+    /**
+     * Returns the matched time-step counter, or null. Callers that protect a
+     * login must persist the counter and reject codes at or below it, so a
+     * captured code cannot be replayed inside its validity window.
+     */
+    public function verifyWithCounter(string $secret, string $code, ?int $timestamp = null, int $window = 1): ?int
+    {
+        if (! preg_match('/^\d{6}$/', $code) || $secret === '') return null;
         $counter = intdiv($timestamp ?? time(), 30);
-        for ($offset = -$window; $offset <= $window; $offset++) {
-            if (hash_equals($this->codeAt($secret, $counter + $offset), $code)) return true;
+        try {
+            for ($offset = -$window; $offset <= $window; $offset++) {
+                if (hash_equals($this->codeAt($secret, $counter + $offset), $code)) return $counter + $offset;
+            }
+        } catch (\InvalidArgumentException) {
+            return null; // Malformed stored secret: reject, never 500.
         }
-        return false;
+        return null;
     }
 
     public function uri(string $secret, string $account, string $issuer): string

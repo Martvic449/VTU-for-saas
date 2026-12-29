@@ -9,7 +9,9 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\RateLimiter;
 use App\Services\TotpService;
 use App\Services\Accounting\WalletProvisioningService;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Throwable;
 
 final class AuthController
 {
@@ -18,26 +20,34 @@ final class AuthController
         $data = $request->validate([
             'name' => ['required', 'string', 'max:160'],
             'email' => ['required', 'email:rfc', 'max:190', 'unique:users,email'],
-            'password' => ['required', 'string', 'min:12', 'confirmed'],
+            'password' => ['required', 'string', 'min:12', 'max:128', 'confirmed'],
             'phone' => ['nullable', 'string', 'max:30', 'unique:users,phone'],
         ]);
-        $user = User::create($data + ['status' => 'active']);
-        $user->assignRole('customer');
-        $wallets->create('user', (int) $user->id);
-        $user->sendEmailVerificationNotification();
+        $data['email'] = strtolower(trim($data['email']));
+        $user = DB::transaction(function () use ($data, $wallets): User {
+            $user = User::create($data);
+            $user->assignRole('customer');
+            $wallets->create('user', (int) $user->id);
+            return $user;
+        });
+        try { $user->sendEmailVerificationNotification(); } catch (Throwable $exception) { report($exception); }
         return response()->json(['data' => ['user' => $user->only(['id', 'name', 'email', 'status']), 'verification_required' => true], 'message' => 'Account created. Verify your email before signing in.'], 202);
     }
 
     public function login(Request $request, TotpService $totp): JsonResponse
     {
-        $data = $request->validate(['email' => ['required', 'email'], 'password' => ['required', 'string'], 'mfa_code' => ['nullable', 'digits:6']]);
+        $data = $request->validate(['email' => ['required', 'email'], 'password' => ['required', 'string'], 'mfa_code' => ['nullable', 'string', 'max:20']]);
         $key = 'login:'.strtolower($data['email']).'|'.$request->ip();
         if (RateLimiter::tooManyAttempts($key, 5)) {
             throw ValidationException::withMessages(['email' => 'Too many login attempts. Try again later.']);
         }
-        $user = User::where('email', $data['email'])->first();
+        $user = User::whereRaw('LOWER(email) = ?', [strtolower(trim($data['email']))])->first();
         if (! $user || ! Hash::check($data['password'], $user->password) || $user->status !== 'active') {
             RateLimiter::hit($key, 60);
+            if ($user && $user->status === 'active') {
+                $failures = min(255, (int) $user->failed_login_attempts + 1);
+                $user->forceFill(['failed_login_attempts' => $failures, 'locked_until' => $failures >= 10 ? now()->addMinutes(15) : $user->locked_until])->save();
+            }
             throw ValidationException::withMessages(['email' => 'The supplied credentials are invalid.']);
         }
         if (! $user->hasVerifiedEmail()) {
@@ -45,24 +55,37 @@ final class AuthController
             throw ValidationException::withMessages(['email' => 'The supplied credentials are invalid or email verification is still required. If verification is pending, a new link has been sent.']);
         }
         if ($user->locked_until && $user->locked_until->isFuture()) {
-            throw ValidationException::withMessages(['email' => 'This account is temporarily locked.']);
+            throw ValidationException::withMessages(['email' => 'The supplied credentials are invalid.']);
         }
-        $mfaKey = 'mfa-login:'.$user->id.'|'.$request->ip();
+        $mfaKey = 'mfa-login:'.$user->id;
         if (RateLimiter::tooManyAttempts($mfaKey, 5)) throw ValidationException::withMessages(['mfa_code' => 'Too many authenticator attempts. Try again in a minute.']);
-        if ($user->mfa_confirmed_at && (! isset($data['mfa_code']) || ! $totp->verify((string) $user->mfa_secret_encrypted, $data['mfa_code']))) {
-            RateLimiter::hit($key, 60);
-            RateLimiter::hit($mfaKey, 60);
-            throw ValidationException::withMessages(['mfa_code' => 'A valid authenticator code is required.']);
+        if ($user->mfa_confirmed_at) {
+            $code = trim((string) ($data['mfa_code'] ?? ''));
+            $valid = false;
+            if (preg_match('/^\d{6}$/', $code)) {
+                $counter = $totp->verifyWithCounter((string) $user->mfa_secret_encrypted, $code);
+                if ($counter !== null && ($user->mfa_last_counter === null || $counter > (int) $user->mfa_last_counter)) {
+                    $user->forceFill(['mfa_last_counter' => $counter])->save();
+                    $valid = true;
+                }
+            } elseif ($code !== '' && app(\App\Services\MfaRecoveryCodeService::class)->consume($user, $code)) {
+                $valid = true;
+            }
+            if (! $valid) {
+                RateLimiter::hit($key, 60);
+                RateLimiter::hit($mfaKey, 300);
+                throw ValidationException::withMessages(['mfa_code' => 'A valid authenticator code is required.']);
+            }
         }
         RateLimiter::clear($key);
-        RateLimiter::clear('mfa-login:'.$user->id.'|'.$request->ip());
+        RateLimiter::clear($mfaKey);
         $user->forceFill(['last_login_at' => now(), 'failed_login_attempts' => 0, 'locked_until' => null])->save();
         $privileged = $user->hasAnyRole(['super-admin', 'operations-admin', 'finance-admin', 'kyc-reviewer']);
         if ($privileged && ! $user->mfa_confirmed_at) {
             $token = $user->createToken('mfa-setup', ['mfa:setup'])->plainTextToken;
             return response()->json(['data' => ['user' => $user->only(['id', 'name', 'email', 'status']), 'token' => $token, 'mfa_setup_required' => true]]);
         }
-        $abilities = $privileged ? ['*', 'mfa:verified'] : ['*'];
+        $abilities = $privileged ? ['full-access', 'mfa:verified'] : ['full-access'];
         $token = $user->createToken('api-session', $abilities)->plainTextToken;
         return response()->json(['data' => ['user' => $user->only(['id', 'name', 'email', 'status']), 'token' => $token, 'mfa_setup_required' => false]]);
     }
@@ -87,13 +110,15 @@ final class AuthController
         $data = $request->validate(['code' => ['required', 'digits:6']]);
         $user = $request->user();
         abort_unless($user->mfa_secret_encrypted, 409, 'Start MFA setup first.');
-        if (! $totp->verify((string) $user->mfa_secret_encrypted, $data['code'])) {
+        $counter = $totp->verifyWithCounter((string) $user->mfa_secret_encrypted, $data['code']);
+        if ($counter === null) {
             throw ValidationException::withMessages(['code' => 'The authenticator code is invalid.']);
         }
-        $user->forceFill(['mfa_confirmed_at' => now()])->save();
+        $user->forceFill(['mfa_confirmed_at' => now(), 'mfa_last_counter' => $counter])->save();
+        $recoveryCodes = app(\App\Services\MfaRecoveryCodeService::class)->generate($user);
         $request->user()->currentAccessToken()?->delete();
-        $token = $user->createToken('api-session', ['*', 'mfa:verified'])->plainTextToken;
-        return response()->json(['message' => 'Multi-factor authentication enabled.', 'data' => ['token' => $token]]);
+        $token = $user->createToken('api-session', ['full-access', 'mfa:verified'])->plainTextToken;
+        return response()->json(['message' => 'Multi-factor authentication enabled. Save the recovery codes now; they are shown only once.', 'data' => ['token' => $token, 'recovery_codes' => $recoveryCodes]]);
     }
 
     public function me(Request $request): JsonResponse

@@ -2,7 +2,7 @@
 
 return [
     'driver' => env('SESSION_DRIVER', 'database'), 'lifetime' => (int) env('SESSION_LIFETIME', 120), 'expire_on_close' => env('SESSION_EXPIRE_ON_CLOSE', false),
-    'encrypt' => env('SESSION_ENCRYPT', false), 'files' => storage_path('framework/sessions'), 'connection' => env('SESSION_CONNECTION'), 'table' => env('SESSION_TABLE', 'sessions'),
+    'encrypt' => filter_var(env('SESSION_ENCRYPT', true), FILTER_VALIDATE_BOOLEAN), 'files' => storage_path('framework/sessions'), 'connection' => env('SESSION_CONNECTION'), 'table' => env('SESSION_TABLE', 'sessions'),
     'store' => env('SESSION_STORE'), 'lottery' => [2, 100], 'cookie' => env('SESSION_COOKIE', 'vtu_saas_session'), 'path' => '/', 'domain' => env('SESSION_DOMAIN'),
     'secure' => env('SESSION_SECURE_COOKIE'), 'http_only' => true, 'same_site' => 'lax', 'partitioned' => false,
 ];

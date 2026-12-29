@@ -16,7 +16,10 @@ final class WalletBalanceService
         $debits = (int) DB::table('ledger_entries')->where('ledger_account_id', $account->id)->where('side', 'debit')->sum('amount_minor');
         $credits = (int) DB::table('ledger_entries')->where('ledger_account_id', $account->id)->where('side', 'credit')->sum('amount_minor');
         $balance = $account->normal_side === 'credit' ? $credits - $debits : $debits - $credits;
-        if ($balance < 0) throw new RuntimeException('Wallet ledger balance is negative; finance reconciliation is required.');
+        // A negative derived balance (e.g. a charged-back deposit that was
+        // already spent) is returned as-is: spend checks compare against it
+        // and block, dashboards/finance can display it, and reconciliation
+        // flags it. Throwing here would 500 the very screens finance needs.
         return $balance;
     }
 }

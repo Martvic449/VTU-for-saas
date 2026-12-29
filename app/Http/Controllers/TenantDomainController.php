@@ -17,8 +17,12 @@ final class TenantDomainController
         abort_unless($request->user()->tenants()->whereKey($tenant->id)->wherePivot('status', 'active')->wherePivot('role', 'tenant-owner')->exists(), 403);
         $data = $request->validate(['hostname' => ['required', 'string', 'max:253', 'regex:/^(?=.{1,253}$)(?!-)[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i', 'unique:tenant_domains,hostname']]);
         $hostname = strtolower(rtrim($data['hostname'], '.'));
-        if ($hostname === config('tenancy.base_domain') || str_ends_with($hostname, '.'.config('tenancy.base_domain'))) {
-            throw ValidationException::withMessages(['hostname' => 'Use a custom domain, not a platform-owned subdomain.']);
+        $baseDomain = strtolower((string) config('tenancy.base_domain'));
+        $platformHosts = array_map('strtolower', config('tenancy.platform_hosts', []));
+        if ($hostname === $baseDomain || ($baseDomain !== '' && str_ends_with($hostname, '.'.$baseDomain))
+            || in_array($hostname, $platformHosts, true)
+            || collect($platformHosts)->contains(fn ($host) => str_ends_with($hostname, '.'.$host))) {
+            throw ValidationException::withMessages(['hostname' => 'Use a custom domain, not a platform-owned hostname.']);
         }
         $domain = TenantDomain::create(['tenant_id' => $tenant->id, 'hostname' => $hostname, 'is_primary' => false, 'tls_status' => 'pending']);
         return response()->json(['data' => ['domain' => $domain, 'dns_challenge' => $verification->issue($domain)]], 201);
@@ -52,7 +56,21 @@ final class TenantDomainController
         $tenant = Tenant::findOrFail($tenant);
         $record = TenantDomain::where('tenant_id', $tenant->id)->findOrFail($domain);
         abort_unless($request->user()->tenants()->whereKey($tenant->id)->wherePivot('status', 'active')->wherePivot('role', 'tenant-owner')->exists(), 403);
-        $verification->verify($record);
+        try {
+            $verification->verify($record);
+        } catch (\RuntimeException $exception) {
+            throw ValidationException::withMessages(['hostname' => $exception->getMessage()]);
+        }
         return response()->json(['data' => ['hostname' => $record->hostname, 'verified_at' => $record->fresh()->verified_at, 'tls_status' => 'pending'], 'message' => 'DNS ownership verified. TLS must be provisioned before the domain can serve traffic.']);
+    }
+
+    /** Re-issue an expired DNS challenge for an unverified domain. */
+    public function reissue(Request $request, int $tenant, int $domain, TenantDomainVerificationService $verification): JsonResponse
+    {
+        $tenant = Tenant::findOrFail($tenant);
+        $record = TenantDomain::where('tenant_id', $tenant->id)->findOrFail($domain);
+        abort_unless($request->user()->tenants()->whereKey($tenant->id)->wherePivot('status', 'active')->wherePivot('role', 'tenant-owner')->exists(), 403);
+        abort_if($record->verified_at, 409, 'Domain is already verified.');
+        return response()->json(['data' => ['domain' => $record, 'dns_challenge' => $verification->issue($record)]]);
     }
 }

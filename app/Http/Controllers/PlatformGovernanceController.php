@@ -17,7 +17,7 @@ final class PlatformGovernanceController
     {
         abort_unless($request->user()->hasAnyRole(['super-admin', 'operations-admin']), 403);
         $query = User::query()->with('roles')->orderByDesc('created_at');
-        if ($request->filled('q')) $query->where(function ($q) use ($request) { $term = '%'.$request->string('q')->toString().'%'; $q->where('name', 'like', $term)->orWhere('email', 'like', $term)->orWhere('phone', 'like', $term); });
+        if ($request->filled('q')) $query->where(function ($q) use ($request) { $term = '%'.addcslashes($request->string('q')->toString(), '%_\\').'%'; $q->where('name', 'like', $term)->orWhere('email', 'like', $term)->orWhere('phone', 'like', $term); });
         if ($request->filled('status')) $query->where('status', $request->string('status')->toString());
         $users = $query->paginate(30)->withQueryString();
         return view('platform.users', compact('users'));
@@ -31,7 +31,23 @@ final class PlatformGovernanceController
         abort_if((int) $record->id === (int) $request->user()->id, 409, 'You cannot suspend your own administrator account.');
         abort_if($record->hasAnyRole(['super-admin','operations-admin','finance-admin','kyc-reviewer']), 409, 'Platform staff role changes require a separate privileged access procedure.');
         $before = $record->status;
-        $record->update(['status' => $data['status']]);
+        DB::transaction(function () use ($record, $data): void {
+            $record->forceFill(['status' => $data['status']])->save();
+            if ($data['status'] === 'suspended') {
+                if (\Illuminate\Support\Facades\Schema::hasTable('personal_access_tokens')) {
+                    DB::table('personal_access_tokens')->where('tokenable_type', User::class)->where('tokenable_id', $record->id)->delete();
+                }
+                if (\Illuminate\Support\Facades\Schema::hasTable('sessions')) {
+                    DB::table('sessions')->where('user_id', $record->id)->delete();
+                }
+                $clientIds = DB::table('api_clients')->where('user_id', $record->id)->pluck('id');
+                DB::table('api_clients')->where('user_id', $record->id)->update(['status' => 'inactive', 'updated_at' => now()]);
+                if ($clientIds->isNotEmpty()) {
+                    DB::table('api_keys')->whereIn('api_client_id', $clientIds)->whereNull('revoked_at')
+                        ->update(['revoked_at' => now(), 'updated_at' => now()]);
+                }
+            }
+        }, 3);
         $audit->record('user.status_changed', null, User::class, (string) $record->id, $data['reason'], ['before' => $before, 'after' => $record->status]);
         return back()->with('status', 'User status updated.');
     }
@@ -42,7 +58,7 @@ final class PlatformGovernanceController
         $query = DB::table('api_requests')->leftJoin('api_clients', 'api_clients.id', '=', 'api_requests.api_client_id')->leftJoin('tenants', 'tenants.id', '=', 'api_clients.tenant_id')
             ->select('api_requests.*', 'api_clients.name as client_name', 'tenants.name as tenant_name')->orderByDesc('api_requests.created_at');
         if ($request->filled('status')) $query->where('api_requests.status_code', $request->integer('status'));
-        if ($request->filled('path')) $query->where('api_requests.path', 'like', '%'.$request->string('path')->toString().'%');
+        if ($request->filled('path')) $query->where('api_requests.path', 'like', '%'.addcslashes($request->string('path')->toString(), '%_\\').'%');
         $requests = $query->paginate(40)->withQueryString();
         return view('platform.api-activity', compact('requests'));
     }
@@ -99,8 +115,8 @@ final class PlatformGovernanceController
     public function subscriptions(Request $request)
     {
         abort_unless($request->user()->hasAnyRole(['super-admin', 'operations-admin']), 403);
-        $plans = DB::table('plans')->orderBy('price_minor')->get();
-        $tenants = DB::table('tenants')->whereIn('status', ['active', 'pending'])->orderBy('name')->get();
+        $plans = DB::table('plans')->where('status', 'active')->orderBy('price_minor')->get();
+        $tenants = DB::table('tenants')->where('status', 'active')->orderBy('name')->get();
         $subscriptions = DB::table('subscriptions')->join('tenants', 'tenants.id', '=', 'subscriptions.tenant_id')->join('plans', 'plans.id', '=', 'subscriptions.plan_id')
             ->select('subscriptions.*', 'tenants.name as tenant_name', 'plans.name as plan_name', 'plans.price_minor')->orderByDesc('subscriptions.created_at')->paginate(30);
         return view('platform.subscriptions', compact('plans', 'tenants', 'subscriptions'));
@@ -113,6 +129,10 @@ final class PlatformGovernanceController
         $entitlementsObject = isset($data['entitlements_json']) && trim($data['entitlements_json']) !== '' ? json_decode($data['entitlements_json']) : (object) [];
         abort_unless(is_object($entitlementsObject), 422, 'Entitlements must be a JSON object.');
         $entitlements = (array) $entitlementsObject;
+        foreach ($entitlements as $key => $value) {
+            abort_unless(is_string($key) && preg_match('/^[a-z][a-z0-9_]{0,63}$/', $key), 422, 'Entitlement keys must be lowercase snake_case.');
+            abort_unless(is_bool($value) || is_int($value), 422, 'Entitlement values must be booleans or integers; strings such as "false" are not accepted.');
+        }
         $id = DB::table('plans')->insertGetId(['code' => strtolower($data['code']), 'name' => $data['name'], 'price_minor' => $data['price_minor'], 'currency' => 'NGN', 'billing_interval' => $data['billing_interval'], 'entitlements' => json_encode($entitlements), 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
         $audit->record('subscription.plan_created', null, 'plans', (string) $id, 'Plan created in platform control panel');
         return back()->with('status', 'Subscription plan created.');
@@ -129,11 +149,15 @@ final class PlatformGovernanceController
         $id = DB::transaction(function () use ($data, $isFree, $subscriptionStatus): int {
             $tenantId = (int) $data['tenant_id'];
             DB::table('tenants')->where('id', $tenantId)->lockForUpdate()->first();
-            if ($isFree) DB::table('subscriptions')->where('tenant_id', $tenantId)->whereIn('status', ['active','trial','grace'])->update(['status' => 'superseded', 'ends_at' => now(), 'updated_at' => now()]);
+            $startsAt = \Illuminate\Support\Carbon::parse($data['starts_at']);
+            if ($isFree && $startsAt->lte(now())) {
+                DB::table('subscriptions')->where('tenant_id', $tenantId)->whereIn('status', ['active','trial','grace'])
+                    ->update(['status' => 'superseded', 'ends_at' => now(), 'grace_ends_at' => null, 'updated_at' => now()]);
+            }
             return DB::table('subscriptions')->insertGetId(['tenant_id' => $tenantId, 'plan_id' => $data['plan_id'], 'status' => $subscriptionStatus, 'starts_at' => $data['starts_at'], 'ends_at' => $data['ends_at'] ?? null, 'grace_ends_at' => null, 'created_at' => now(), 'updated_at' => now()]);
         }, 3);
         $audit->record('subscription.assigned', (int) $data['tenant_id'], 'subscriptions', (string) $id, $data['reason'], ['plan_id' => $data['plan_id'], 'status' => $subscriptionStatus]);
-        return back()->with('status', $isFree ? 'Free subscription activated.' : 'Paid subscription created as pending payment. It will not grant paid entitlements until a verified billing integration activates it.');
+        return back()->with('status', $isFree ? 'Free subscription assigned.' : 'Paid subscription created as pending payment. The tenant owner can activate it by paying from the tenant wallet; no entitlement is granted before payment.');
     }
 
     public function reports(Request $request)
@@ -153,17 +177,26 @@ final class PlatformGovernanceController
         return view('platform.reports', compact('summary'));
     }
 
-    public function exportTransactions(Request $request): StreamedResponse
+    public function exportTransactions(Request $request, AuditLogger $audit): StreamedResponse
     {
         abort_unless($request->user()->hasAnyRole(['super-admin', 'finance-admin']), 403);
-        $from = $request->date('from'); $to = $request->date('to');
-        $query = DB::table('transactions')->orderBy('id');
-        if ($from) $query->where('created_at', '>=', $from->startOfDay());
-        if ($to) $query->where('created_at', '<=', $to->endOfDay());
-        return response()->streamDownload(function () use ($query): void {
+        $data = $request->validate(['from' => ['nullable','date'], 'to' => ['nullable','date','after_or_equal:from']]);
+        $from = isset($data['from']) ? \Illuminate\Support\Carbon::parse($data['from'])->startOfDay() : now()->subDays(30)->startOfDay();
+        $to = isset($data['to']) ? \Illuminate\Support\Carbon::parse($data['to'])->endOfDay() : now()->endOfDay();
+        abort_if($from->diffInDays($to) > 366, 422, 'Transaction export range cannot exceed 366 days.');
+        $audit->record('transactions.exported', null, 'transactions', null, 'Finance transaction CSV export',
+            ['from' => $from->toDateString(), 'to' => $to->toDateString()]);
+        $query = DB::table('transactions')->where('created_at', '>=', $from)->where('created_at', '<=', $to)->orderBy('id');
+        $safe = function ($value) {
+            if (is_string($value) && preg_match('/^[=+\-@\t\r]/', $value)) return "'".$value;
+            return $value;
+        };
+        return response()->streamDownload(function () use ($query, $safe): void {
             $out = fopen('php://output', 'w');
             fputcsv($out, ['reference', 'tenant_id', 'wallet_id', 'service_id', 'status', 'amount_minor', 'cost_minor', 'currency', 'provider_reference', 'created_at', 'completed_at']);
-            $query->chunk(500, function ($rows) use ($out): void { foreach ($rows as $row) fputcsv($out, [$row->reference, $row->tenant_id, $row->wallet_id, $row->service_catalogue_id, $row->status, $row->sell_minor, $row->cost_minor, $row->currency, $row->provider_reference, $row->created_at, $row->completed_at]); });
+            $query->chunk(500, function ($rows) use ($out, $safe): void {
+                foreach ($rows as $row) fputcsv($out, array_map($safe, [$row->reference, $row->tenant_id, $row->wallet_id, $row->service_catalogue_id, $row->status, $row->sell_minor, $row->cost_minor, $row->currency, $row->provider_reference, $row->created_at, $row->completed_at]));
+            });
             fclose($out);
         }, 'vtu-transactions-'.now()->format('Ymd-His').'.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
     }
@@ -201,8 +234,14 @@ final class PlatformGovernanceController
     {
         $data = $request->validate(['subject' => ['required', 'string', 'max:180'], 'priority' => ['required', Rule::in(['low', 'normal', 'high'])], 'description' => ['required', 'string', 'min:20', 'max:5000']]);
         $tenant = $request->attributes->get('tenant');
+        $tenantId = null;
+        if ($tenant) {
+            $belongs = DB::table('tenant_user')->where('tenant_id', $tenant->id)->where('user_id', $request->user()->id)->where('status', 'active')->exists()
+                || DB::table('tenant_customers')->where('tenant_id', $tenant->id)->where('user_id', $request->user()->id)->where('status', 'active')->exists();
+            if ($belongs) $tenantId = (int) $tenant->id;
+        }
         $ref = 'SUP-'.strtoupper(bin2hex(random_bytes(6)));
-        DB::table('support_tickets')->insert(['tenant_id' => $tenant?->id, 'user_id' => $request->user()->id, 'reference' => $ref, 'subject' => $data['subject'], 'status' => 'open', 'priority' => $data['priority'], 'description' => $data['description'], 'created_at' => now(), 'updated_at' => now()]);
+        DB::table('support_tickets')->insert(['tenant_id' => $tenantId, 'user_id' => $request->user()->id, 'reference' => $ref, 'subject' => $data['subject'], 'status' => 'open', 'priority' => $data['priority'], 'description' => $data['description'], 'created_at' => now(), 'updated_at' => now()]);
         return back()->with('status', 'Your support request has been submitted. Reference: '.$ref);
     }
 }

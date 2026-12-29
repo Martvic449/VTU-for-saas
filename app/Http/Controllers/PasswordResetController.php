@@ -13,7 +13,7 @@ use Illuminate\Validation\ValidationException;
 final class PasswordResetController
 {
     public function requestForm() { return view('auth.password-email'); }
-    public function resetForm(Request $request) { return view('auth.password-reset', ['token' => $request->query('token'), 'email' => $request->query('email')]); }
+    public function resetForm(Request $request, string $token) { return view('auth.password-reset', ['token' => $token, 'email' => $request->query('email')]); }
 
     public function send(Request $request): RedirectResponse
     {
@@ -25,7 +25,7 @@ final class PasswordResetController
 
     public function reset(Request $request): RedirectResponse
     {
-        $data = $request->validate(['token' => ['required'], 'email' => ['required', 'email'], 'password' => ['required', 'string', 'min:12', 'confirmed']]);
+        $data = $request->validate(['token' => ['required'], 'email' => ['required', 'email'], 'password' => ['required', 'string', 'min:12', 'max:128', 'confirmed']]);
         $status = Password::reset($data, function (User $user, string $password): void {
             $user->forceFill(['password' => $password, 'remember_token' => Str::random(60), 'failed_login_attempts' => 0, 'locked_until' => null])->save();
             $user->tokens()->delete();

@@ -38,8 +38,8 @@ final class PlatformFinanceController
         abort_unless($request->user()->hasRole('super-admin'), 403, 'Only the platform super administrator can initiate a ledger reconciliation.');
         $data = $request->validate(['reason' => ['required', 'string', 'min:8', 'max:500']]);
         $result = $reconciliation->run();
-        $audit->record('ledger.reconciliation_run', null, 'reconciliation_runs', (string) $result['run_id'], $data['reason'], ['journals_checked' => $result['journals_checked'], 'imbalanced_journal_ids' => $result['imbalanced_journal_ids']]);
-        return back()->with('status', $result['imbalanced_journal_ids'] ? 'Reconciliation completed with exceptions. Investigate the listed journal IDs.' : 'Ledger reconciliation completed: all posted journals are balanced.');
+        $audit->record('ledger.reconciliation_run', null, 'reconciliation_runs', (string) $result['run_id'], $data['reason'], ['journals_checked' => $result['journals_checked'], 'imbalanced_journal_ids' => $result['imbalanced_journal_ids'], 'has_exceptions' => $result['has_exceptions'] ?? false]);
+        return back()->with('status', ($result['has_exceptions'] ?? false) ? 'Reconciliation completed with exceptions. Investigate the run summary and open risk queue.' : 'Ledger reconciliation completed with no internal exceptions.');
     }
 
     public function requestAdjustment(Request $request, WalletAdjustmentService $adjustments, AuditLogger $audit): RedirectResponse

@@ -4,18 +4,18 @@ A Laravel 12 / PHP 8.2+ modular-monolith application for a multi-tenant Nigerian
 
 ## Current implementation scope
 
-- Web and Sanctum authentication, role/permission seeders, privileged TOTP MFA.
+- Web and Sanctum authentication, role/permission seeders, privileged TOTP MFA with replay protection and one-time recovery codes.
 - Tenant onboarding foundation, tenant-host resolution, tenant membership checks, tenant wallets and audit logging.
 - Integer-kobo double-entry ledger, immutable journal posting and linked reversals.
 - Paystack, OPay Cashier and Monnify payment initiation, callback verification and pending-deposit requery foundations. These remain sandbox-only until merchant credentials, partner acceptance and end-to-end tests are completed.
 - Service catalogue, provider-product mappings, effective pricing rules and a configurable HTTPS JSON provider transport adapter.
 - Idempotent wallet reservation, queued provider submission, safe pending outcomes, provider requery and confirmed-failure reversal.
-- Tenant and developer purchase API endpoints; sandbox API keys, scopes, IP allowlists and request logging.
-- Signed webhook delivery with bounded exponential retry and destination URL checks.
+- Tenant and developer purchase API endpoints; environment-bound API keys, scopes, exact-IP/CIDR allowlists, expiry, limits and request logging. Sandbox keys cannot spend in live mode; live clients can be created only after the platform provider environment is switched to live.
+- Signed webhook delivery with bounded exponential retry, destination URL checks, update/delete/rotate-secret/test-ping management and transient-DNS retry.
 - Professional role-aware platform, customer and tenant application shell with installable PWA metadata and offline notice; platform screens for user management, API activity, tenants, transactions, providers, catalogue, finance, KYC, support, subscriptions, audit/risk and reports.
-- Direct customer service purchase UI and tenant owner developer portal for sandbox API keys and signed webhooks.
-- Email verification, password reset and finance journal-balance reconciliation controls.
-- Reconciliation, subscription, KYC, commissions and support data foundations.
+- Direct customer service purchase UI and tenant owner developer portal for API keys and signed webhooks.
+- Email verification, password reset, encrypted fulfilment-token/PIN display to the owner, manual pending-transaction resolution from supplier evidence, and expanded internal reconciliation.
+- Wallet-funded subscription activation, grace/expiry lifecycle, tenant-markup and ledger-backed commissions, durable outbox-to-risk-queue processing, KYC review and support workflows.
 
 VTpass and SMEPlug adapters are included, alongside a configurable HTTPS adapter. Adapter activation requires supplier-specific mappings, real sandbox credentials and verified response/requery behavior.
 
@@ -40,6 +40,13 @@ The admin command prompts for an initial password. Never place production creden
 Provider submissions and webhook deliveries are asynchronous. Production must use a durable queue connection and a running worker; a queued transaction is not fulfilled until the worker processes it.
 
 For Hostinger Business, use the bounded, overlap-protected runner at bootstrap/hostinger-cron.sh from one Custom cron job every minute. It runs Laravel's scheduler and a database queue worker with stop-when-empty. The full setup and validation procedure is in docs/HOSTINGER_PRIVATE_DEPLOYMENT.md. Do not use the synchronous queue in production, and do not enable VTU purchases until the cron output confirms jobs are actually processed.
+
+```bash
+php artisan queue:work --tries=1 --timeout=120
+php artisan schedule:work
+```
+
+The scheduler dispatches reserved transactions, queues safe status requery every five minutes, flags stale submissions without a supplier reference for manual reconciliation, re-dispatches due/stale webhook deliveries, processes the outbox, expires stale deposits, runs subscription lifecycle hourly and ledger reconciliation daily. Do not use the synchronous queue in production. Configure the host cron to invoke `php artisan schedule:run` every minute if `schedule:work` is not a persistent process.
 
 For local development, run php artisan queue:work and php artisan schedule:work in separate terminals.
 ## Provider configuration
@@ -77,4 +84,11 @@ The public homepage is available at `/`. The draft Privacy Policy and Terms & Co
 
 ## GitHub and Hostinger
 
-See `docs/HOSTINGER_DEPLOYMENT.md` for repository preparation, the required Composer lock file, Hostinger PHP/MySQL configuration, safe Laravel document-root layout, environment setup, cron and queue limitations, and first-deployment checks. A GitHub Actions dependency/bootstrap workflow is included. On its first successful run without a lock file, download the generated `composer.lock` artifact and commit it; subsequent builds use the committed lock file. Hostinger Business includes SSH and Composer 2 according to Hostinger documentation, but its shared-hosting cron facilities do not by themselves prove that a durable queue worker is available. Keep live transactions disabled until the worker strategy, MySQL runtime, migrations and all supplier/payment sandbox acceptance tests have passed.
+See `docs/HOSTINGER_DEPLOYMENT.md` for repository preparation, the required Composer lock file, Hostinger PHP/MySQL configuration, safe Laravel document-root layout, environment setup, cron and queue limitations, and first-deployment checks. A GitHub Actions workflow and committed `composer.lock` are included; builds install from the lock file. Hostinger Business includes SSH and Composer 2 according to Hostinger documentation, but its shared-hosting cron facilities do not by themselves prove that a durable queue worker is available. Keep live transactions disabled until the worker strategy, MySQL runtime, migrations and all supplier/payment sandbox acceptance tests have passed.
+
+
+## Production-readiness code update (27 December 2026)
+
+The code now includes the completable production-readiness work that does not require partner credentials: hardened auth/MFA/session and tenant-host handling, deposit late-settlement/refund-review handling, provider dispatch/amount-binding safeguards, developer API/webhook completion, subscription wallet billing/lifecycle, commissions, expanded reconciliation, outbox processing, manual transaction resolution, CI, storage/bootstrap skeleton and expanded tests.
+
+This still does **not** certify live launch. Supplier/payment sandbox acceptance, merchant credentials, legal/accounting sign-off, production infrastructure, backups/monitoring and controlled-pilot approval remain mandatory gates in `docs/PRODUCTION_READINESS.md` and `docs/REMAINING_INPUTS.md`.

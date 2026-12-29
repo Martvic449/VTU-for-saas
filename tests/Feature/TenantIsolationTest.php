@@ -27,6 +27,7 @@ it('returns only the active hostname tenant transactions to a tenant member', fu
             'input_snapshot' => '{}', 'price_snapshot' => '{}', 'created_at' => now(), 'updated_at' => now(),
         ]);
     }
-    $this->actingAs($owner, 'sanctum')->get('http://a.example.test/api/v1/tenant/transactions')
+    \Laravel\Sanctum\Sanctum::actingAs($owner, ['full-access']);
+    $this->get('http://a.example.test/api/v1/tenant/transactions')
         ->assertOk()->assertJsonFragment(['reference' => 'A-REF'])->assertJsonMissing(['reference' => 'B-REF']);
 });

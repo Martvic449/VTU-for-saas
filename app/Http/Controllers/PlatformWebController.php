@@ -12,6 +12,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use App\Services\AuditLogger;
 use App\Services\TenantDomainVerificationService;
+use App\Services\Transactions\VtuTransactionService;
 use Illuminate\Support\Facades\Http;
 use RuntimeException;
 
@@ -36,7 +37,7 @@ final class PlatformWebController
         $query = DB::table('transactions')->leftJoin('tenants','tenants.id','=','transactions.tenant_id')
             ->select('transactions.*','tenants.name as tenant_name')->orderByDesc('transactions.created_at');
         if ($request->filled('status')) $query->where('transactions.status', $request->string('status')->toString());
-        if ($request->filled('reference')) $query->where('transactions.reference', 'like', '%'.$request->string('reference')->toString().'%');
+        if ($request->filled('reference')) $query->where('transactions.reference', 'like', '%'.addcslashes($request->string('reference')->toString(), '%_\\').'%');
         $transactions = $query->paginate(30)->withQueryString();
         return view('platform.transactions', compact('transactions'));
     }
@@ -47,10 +48,35 @@ final class PlatformWebController
         $data = $request->validate(['reason'=>['required','string','min:8','max:500']]);
         $tx = DB::table('transactions')->where('id',$transaction)->first();
         abort_unless($tx && in_array($tx->status,['submitted','pending'],true), 409, 'Only submitted or pending transactions can be requeried.');
-        abort_unless($tx->provider_reference, 409, 'No supplier reference is available. This transaction requires manual supplier reconciliation; it will not be resubmitted.');
+        if (! $tx->provider_reference) {
+            $adapter = DB::table('providers')->where('id', $tx->provider_id)->value('adapter');
+            abort_unless(in_array($adapter, ['vtpass', 'configured_http'], true), 409,
+                'No supplier reference is available for this adapter. This transaction requires manual supplier reconciliation; it will not be resubmitted.');
+        }
         RequeryVtuTransaction::dispatch((int)$tx->id);
         $audit->record('transaction.requery_requested',$tx->tenant_id ? (int)$tx->tenant_id : null,'transactions',(string)$tx->id,$data['reason'],['reference'=>$tx->reference]);
         return back()->with('status','A safe provider status requery has been queued. The transaction will not be resubmitted.');
+    }
+
+    public function manualResolveTransaction(Request $request, int $transaction, VtuTransactionService $transactions, AuditLogger $audit): RedirectResponse
+    {
+        abort_unless($request->user()->hasAnyRole(['super-admin','finance-admin','operations-admin']), 403);
+        $data = $request->validate([
+            'outcome' => ['required', Rule::in(['successful','failed'])],
+            'evidence' => ['required','string','min:8','max:1000'],
+            'confirm' => ['required','accepted'],
+        ]);
+        $tx = DB::table('transactions')->where('id', $transaction)->first();
+        abort_unless($tx, 404);
+        try {
+            $transactions->manualResolve($transaction, $data['outcome'], (int) $request->user()->id, $data['evidence']);
+        } catch (RuntimeException $exception) {
+            return back()->withErrors(['manual_resolution' => $exception->getMessage()]);
+        }
+        $audit->record('transaction.manual_resolved', $tx->tenant_id ? (int) $tx->tenant_id : null,
+            'transactions', (string) $tx->id, $data['evidence'],
+            ['reference' => $tx->reference, 'outcome' => $data['outcome'], 'before_status' => $tx->status]);
+        return back()->with('status', 'Transaction manually resolved as '.$data['outcome'].' using the recorded supplier evidence.');
     }
 
     public function tenants(Request $request)
@@ -63,9 +89,11 @@ final class PlatformWebController
     public function createTenant(Request $request, AuditLogger $audit, WalletProvisioningService $wallets): RedirectResponse
     {
         abort_unless($request->user()->hasRole('super-admin'), 403);
+        if ($request->filled('slug')) $request->merge(['slug' => strtolower(trim((string) $request->input('slug')))]);
+        if ($request->filled('owner_email')) $request->merge(['owner_email' => strtolower(trim((string) $request->input('owner_email')))]);
         $data = $request->validate([
             'name' => ['required', 'string', 'max:160'],
-            'slug' => ['required', 'alpha_dash:ascii', 'min:3', 'max:50', 'unique:tenants,slug', Rule::notIn(config('tenancy.reserved_slugs'))],
+            'slug' => ['required', 'regex:/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/', 'min:3', 'max:50', 'unique:tenants,slug', Rule::notIn(config('tenancy.reserved_slugs'))],
             'owner_email' => ['nullable', 'email', 'exists:users,email'],
         ]);
         DB::transaction(function () use ($data, $wallets, $audit): void {
@@ -89,15 +117,27 @@ final class PlatformWebController
         abort_unless($request->user()->hasRole('super-admin'), 403);
         $data = $request->validate(['status' => ['required', Rule::in(['active', 'suspended', 'pending'])], 'reason' => ['required', 'string', 'min:8', 'max:500']]);
         $record = Tenant::findOrFail($tenant); $before = $record->status;
-        $record->update(['status' => $data['status']]);
-        if ($data['status'] === 'active') {
-            $base = strtolower((string) config('tenancy.base_domain'));
-            if ($base !== '' && $base !== 'localhost') {
-                TenantDomain::where('tenant_id', $record->id)
-                    ->where('hostname', strtolower($record->slug).'.'.$base)
-                    ->update(['verified_at' => now(), 'updated_at' => now()]);
+        DB::transaction(function () use ($record, $data): void {
+            $record->update(['status' => $data['status']]);
+            if ($data['status'] === 'active') {
+                $base = strtolower((string) config('tenancy.base_domain'));
+                if ($base !== '' && $base !== 'localhost') {
+                    TenantDomain::where('tenant_id', $record->id)
+                        ->where('hostname', strtolower($record->slug).'.'.$base)
+                        ->update(['verified_at' => now(), 'updated_at' => now()]);
+                }
+            } else {
+                // Suspension must immediately cut API/webhook access.
+                $clientIds = DB::table('api_clients')->where('tenant_id', $record->id)->pluck('id');
+                DB::table('api_clients')->where('tenant_id', $record->id)->update(['status' => 'inactive', 'updated_at' => now()]);
+                if ($clientIds->isNotEmpty()) {
+                    DB::table('api_keys')->whereIn('api_client_id', $clientIds)->whereNull('revoked_at')
+                        ->update(['revoked_at' => now(), 'updated_at' => now()]);
+                }
+                DB::table('webhook_endpoints')->where('tenant_id', $record->id)->where('status', 'active')
+                    ->update(['status' => 'inactive', 'updated_at' => now()]);
             }
-        }
+        }, 3);
         $audit->record('tenant.status_changed', (int) $record->id, Tenant::class, (string) $record->id, $data['reason'], ['before' => $before, 'after' => $record->status]);
         return redirect()->route('platform.tenants')->with('status', 'Tenant status updated.');
     }

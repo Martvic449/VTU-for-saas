@@ -29,7 +29,9 @@ final class RolePermissionSeeder extends Seeder
             'customer' => [],
         ];
         foreach ($matrix as $roleName => $grants) {
-            Role::findOrCreate($roleName, 'web')->syncPermissions($grants);
+            // Additive only: this seeder runs on production deploys and must
+            // never revert an operator's manual permission changes.
+            Role::findOrCreate($roleName, 'web')->givePermissionTo($grants);
         }
     }
 }

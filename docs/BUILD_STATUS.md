@@ -70,3 +70,10 @@
 ## Production boundary
 
 This source is an expanded development/integration build, not a production-certified release. Do not enable live deposits or customer-funded transactions until a licensed payment partner and supplier are selected, contracts and legal review are completed, adapters are implemented from official docs, sandbox acceptance passes, MySQL-backed automated tests pass, and security/operations release gates are signed off. See `PRODUCTION_READINESS.md`.
+
+
+## Production-readiness update — 27 December 2026
+
+- Completed the code-completable production-readiness backlog: auth/MFA recovery and replay protection, explicit Sanctum abilities, tenant-host/platform-host protection, deposit late settlement and refund-review blocks, stale-deposit expiry, provider pre-send dispatch handling, amount/variation binding, fulfilment capture/display, developer service discovery, environment-bound API keys, CIDR allowlists, webhook update/delete/rotate/test, subscription wallet billing and lifecycle, tenant-markup/ledger commissions, expanded reconciliation, outbox processing, manual transaction resolution, governance revocation/export safeguards, CI/storage skeleton and expanded Pest coverage.
+- `composer.lock` is now committed. On 27 December 2026 the full Pest suite passed locally on both SQLite and MySQL 8.0.46 (37 tests, 136 assertions each), including MySQL `migrate:fresh --seed`, rollback and re-migrate. The committed GitHub Actions MySQL workflow still needs its first hosted run, and dedicated concurrency/load testing remains a release gate.
+- Still not live-certified: partner credentials and sandbox acceptance, SMEPlug response examples, legal/accounting approval, production worker/scheduler/backups/monitoring, penetration/load testing and controlled pilot sign-off remain external gates.

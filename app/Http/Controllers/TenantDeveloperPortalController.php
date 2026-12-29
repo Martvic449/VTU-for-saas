@@ -4,6 +4,9 @@ namespace App\Http\Controllers;
 
 use App\Services\AuditLogger;
 use App\Services\Developers\ApiKeyService;
+use App\Services\Developers\IpAllowlist;
+use Illuminate\Support\Carbon;
+use RuntimeException;
 use App\Services\Webhooks\WebhookUrlPolicy;
 use App\Services\Subscriptions\SubscriptionEntitlementService;
 use Illuminate\Http\RedirectResponse;
@@ -36,24 +39,36 @@ final class TenantDeveloperPortalController
         return view('tenant.developers', compact('tenant', 'clients', 'webhooks', 'deliveries', 'apiEnabled'));
     }
 
-    public function createClient(Request $request, AuditLogger $audit): RedirectResponse
+    public function createClient(Request $request, AuditLogger $audit, IpAllowlist $allowlist): RedirectResponse
     {
         $tenant = $this->tenantOwner($request);
         abort_unless(app(SubscriptionEntitlementService::class)->allows((int) $tenant->id, 'api_enabled'), 402, 'The tenant subscription does not include API access or is not active.');
-        $data = $request->validate(['name' => ['required','string','max:120'], 'ip_allowlist' => ['nullable','array'], 'ip_allowlist.*' => ['ip']]);
-        $id = DB::table('api_clients')->insertGetId(['tenant_id' => $tenant->id, 'user_id' => $request->user()->id, 'name' => $data['name'], 'environment' => 'sandbox', 'scopes' => json_encode(['transactions:read','transactions:write','balance:read']), 'ip_allowlist' => isset($data['ip_allowlist']) ? json_encode(array_values(array_unique($data['ip_allowlist']))) : null, 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
+        $data = $request->validate(['name' => ['required','string','max:120'], 'environment' => ['nullable', Rule::in(['sandbox','live'])],
+            'ip_allowlist_text' => ['nullable','string','max:2000'], 'ip_allowlist' => ['nullable','array','max:32'], 'ip_allowlist.*' => ['string','max:64']]);
+        $environment = $data['environment'] ?? 'sandbox';
+        if ($environment === 'live') abort_unless(config('providers.environment', 'sandbox') === 'live', 409,
+            'Live API clients can be created only after the platform provider environment is switched to live following sandbox acceptance.');
+        abort_if(DB::table('api_clients')->where('tenant_id', $tenant->id)->where('status', 'active')->count() >= 10, 422, 'Active API client limit reached.');
+        $entries = $data['ip_allowlist'] ?? array_values(array_filter(array_map('trim', preg_split('/[\s,]+/', (string) ($data['ip_allowlist_text'] ?? '')))));
+        foreach ($entries as $entry) abort_unless($allowlist->isValidEntry($entry), 422, 'IP allowlist entries must be valid IPs or CIDR ranges.');
+        $id = DB::table('api_clients')->insertGetId(['tenant_id' => $tenant->id, 'user_id' => $request->user()->id, 'name' => $data['name'], 'environment' => $environment, 'scopes' => json_encode(['transactions:read','transactions:write','balance:read']), 'ip_allowlist' => $entries !== [] ? json_encode(array_values(array_unique($entries))) : null, 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);
         $audit->record('api_client.created', (int) $tenant->id, 'api_clients', (string) $id, 'API client created from tenant developer portal');
-        return back()->with('status', 'Sandbox API client created. Generate a key and store the secret securely.');
+        return back()->with('status', ucfirst($environment).' API client created. Generate a key and store the secret securely.');
     }
 
     public function createKey(Request $request, int $client, ApiKeyService $keys, AuditLogger $audit): RedirectResponse
     {
         $tenant = $this->tenantOwner($request);
         abort_unless(app(SubscriptionEntitlementService::class)->allows((int) $tenant->id, 'api_enabled'), 402, 'The tenant subscription does not include API access or is not active.');
-        $data = $request->validate(['name' => ['required','string','max:100'], 'scopes' => ['required','array','min:1'], 'scopes.*' => [Rule::in(['transactions:read','transactions:write','balance:read'])]]);
+        $data = $request->validate(['name' => ['required','string','max:100'], 'scopes' => ['required','array','min:1'],
+            'scopes.*' => [Rule::in(['transactions:read','transactions:write','balance:read'])],
+            'expires_at' => ['nullable','date','after:now','before:'.now()->addYear()->toDateTimeString()]]);
         $apiClient = DB::table('api_clients')->where('id', $client)->where('tenant_id', $tenant->id)->where('user_id', $request->user()->id)->where('status', 'active')->first();
         abort_unless($apiClient, 404);
-        $key = $keys->create((int) $client, $data['name'], $data['scopes']);
+        abort_if(DB::table('api_keys')->where('api_client_id', $client)->whereNull('revoked_at')
+            ->where(function ($q) { $q->whereNull('expires_at')->orWhere('expires_at', '>', now()); })->count() >= 10,
+            422, 'Active API key limit reached for this client.');
+        $key = $keys->create((int) $client, $data['name'], $data['scopes'], isset($data['expires_at']) ? Carbon::parse($data['expires_at']) : null);
         $audit->record('api_key.created', (int) $tenant->id, 'api_keys', (string) $key['id'], 'API key created; secret displayed once', ['client_id' => $client, 'scopes' => $data['scopes']]);
         return back()->with('new_api_secret', $key['secret'])->with('status', 'API key created. Copy the secret now; it will not be shown again.');
     }
@@ -62,7 +77,9 @@ final class TenantDeveloperPortalController
     {
         $tenant = $this->tenantOwner($request);
         abort_unless(DB::table('api_clients')->where('id', $client)->where('tenant_id', $tenant->id)->where('user_id', $request->user()->id)->exists(), 404);
-        $keys->revoke((int) $client, (int) $key);
+        abort_unless(DB::table('api_keys')->where('id', $key)->where('api_client_id', $client)->exists(), 404);
+        try { $keys->revoke((int) $client, (int) $key); }
+        catch (RuntimeException $exception) { return back()->withErrors(['api_key' => $exception->getMessage()]); }
         $audit->record('api_key.revoked', (int) $tenant->id, 'api_keys', (string) $key, 'Tenant owner revoked API key');
         return back()->with('status', 'API key revoked. Requests using it will be rejected.');
     }
@@ -71,7 +88,7 @@ final class TenantDeveloperPortalController
     {
         $tenant = $this->tenantOwner($request);
         abort_unless(app(SubscriptionEntitlementService::class)->allows((int) $tenant->id, 'api_enabled'), 402, 'The tenant subscription does not include API access or is not active.');
-        $data = $request->validate(['url' => ['required','url','starts_with:https://','max:2000'], 'events' => ['required','array','min:1'], 'events.*' => ['required','string','distinct',Rule::in(['transaction.pending','transaction.successful','transaction.failed','wallet.deposit.successful','wallet.credit.low','subscription.status_changed'])]]);
+        $data = $request->validate(['url' => ['required','url','starts_with:https://','max:2000'], 'events' => ['required','array','min:1'], 'events.*' => ['required','string','distinct',Rule::in(['transaction.pending','transaction.successful','transaction.failed','wallet.deposit.successful','subscription.status_changed'])]]);
         try { $urlPolicy->assertPublicHttps($data['url']); } catch (InvalidArgumentException $exception) { return back()->withErrors(['url' => $exception->getMessage()])->withInput(); }
         $secret = Str::random(64);
         $id = DB::table('webhook_endpoints')->insertGetId(['tenant_id' => $tenant->id, 'api_client_id' => null, 'url' => $data['url'], 'secret_encrypted' => encrypt($secret), 'events' => json_encode($data['events']), 'status' => 'active', 'created_at' => now(), 'updated_at' => now()]);

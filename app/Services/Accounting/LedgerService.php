@@ -33,6 +33,7 @@ final class LedgerService
         }
 
         return DB::transaction(function () use ($eventType, $currency, $lines, $reference, $actorId, $description, $reversalOfId): int {
+            $reference = substr($reference, 0, 100);
             if (DB::table('ledger_journals')->where('reference', $reference)->exists()) {
                 throw new RuntimeException('Ledger journal reference already exists.');
             }
@@ -49,8 +50,8 @@ final class LedgerService
             }
 
             $journalId = DB::table('ledger_journals')->insertGetId([
-                'reference' => $reference,
-                'event_type' => $eventType,
+                'reference' => substr($reference, 0, 100),
+                'event_type' => substr($eventType, 0, 64),
                 'currency' => $currency,
                 'status' => 'posted',
                 'description' => $description,
@@ -68,7 +69,7 @@ final class LedgerService
                     'side' => $line['side'],
                     'amount_minor' => $line['amount_minor'],
                     'currency' => $currency,
-                    'memo' => $line['memo'] ?? null,
+                    'memo' => isset($line['memo']) ? substr((string) $line['memo'], 0, 255) : null,
                     'created_at' => now(),
                 ]);
             }

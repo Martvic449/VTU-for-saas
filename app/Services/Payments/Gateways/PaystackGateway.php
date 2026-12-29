@@ -8,7 +8,7 @@ use RuntimeException;
 final class PaystackGateway implements PaymentGateway
 {
     private function secret(): string { return (string) config('payment_gateways.paystack.secret_key'); }
-    private function request() { if ($this->secret() === '') throw new RuntimeException('Paystack secret key is not configured.'); return Http::withToken($this->secret())->acceptJson()->asJson()->connectTimeout(5)->timeout(20); }
+    private function request() { if ($this->secret() === '') throw new RuntimeException('Paystack secret key is not configured.'); return Http::withoutRedirecting()->withToken($this->secret())->acceptJson()->asJson()->connectTimeout(5)->timeout(20); }
     public function initiate(string $depositReference, int $amountMinor, string $currency, array $customer): array
     {
         $response = $this->request()->post('https://api.paystack.co/transaction/initialize', [
@@ -24,7 +24,7 @@ final class PaystackGateway implements PaymentGateway
     {
         $response = $this->request()->get('https://api.paystack.co/transaction/verify/'.rawurlencode($gatewayReference));
         $json = $response->json() ?? []; $data = $json['data'] ?? [];
-        return ['status' => ($response->successful() && ($json['status'] ?? false) && ($data['status'] ?? '') === 'success') ? 'successful' : ((($data['status'] ?? '') === 'failed') ? 'failed' : ((($data['status'] ?? '') === 'reversed') ? 'under_review' : 'pending')),
+        return ['status' => ($response->successful() && ($json['status'] ?? false) && ($data['status'] ?? '') === 'success') ? 'successful' : ((in_array(($data['status'] ?? ''), ['failed', 'abandoned'], true)) ? 'failed' : ((($data['status'] ?? '') === 'reversed') ? 'under_review' : 'pending')),
             'amount_minor' => (int) ($data['amount'] ?? -1), 'currency' => strtoupper((string) ($data['currency'] ?? '')),
             'reference' => (string) ($data['reference'] ?? ''), 'gateway_transaction_id' => (string) ($data['id'] ?? '')];
     }

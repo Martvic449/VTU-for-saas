@@ -1,0 +1,13 @@
+User-agent: *
+Disallow: /platform
+Disallow: /tenant
+Disallow: /customer
+Disallow: /dashboard
+Disallow: /api
+Disallow: /login
+Disallow: /register
+Disallow: /mfa
+Disallow: /support
+Allow: /$
+Allow: /privacy-policy
+Allow: /terms-and-conditions
