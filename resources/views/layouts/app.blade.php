@@ -107,6 +107,22 @@
         .footer-brand{grid-column:auto}
       }
 
+
+      /* Two-column app grids + developer portal mobile layout */
+      .grid-2{grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}
+      .grid-2>.card{min-width:0}
+      .key-form .field{min-width:0}
+      .key-row>div{min-width:0;overflow-wrap:anywhere}
+      @media(max-width:820px){.grid-2{grid-template-columns:1fr}}
+      @media(max-width:620px){
+        .card{padding:18px 15px}
+        .key-form{flex-direction:column;align-items:stretch}
+        .key-form .field{width:100%}
+        .key-form .btn,.dev-card .btn{width:100%;white-space:normal}
+        .key-row{flex-direction:column;align-items:stretch}
+        .key-row form .btn{width:100%}
+        .client-head{align-items:flex-start}
+      }
     </style>
     @stack('head')
 </head>

@@ -18,7 +18,7 @@
     @if($errors->any())<div class="error">{{ $errors->first() }}</div>@endif
     <section class="card" style="margin:16px 0"><h3 style="margin-top:0">Supplier integration test history</h3><p class="muted">Read-only sandbox catalogue checks are recorded here. A Sandbox label alone is not a successful test.</p><div class="table-wrap"><table><thead><tr><th>Supplier</th><th>Environment</th><th>Test</th><th>Resource</th><th>Outcome</th><th>Items</th><th>Message</th><th>When</th></tr></thead><tbody>@forelse($integrationTests as $run)<tr><td>{{ $run->provider_name }}</td><td>{{ $run->environment }}</td><td>{{ $run->test_type }}</td><td>{{ $run->resource }}</td><td><span class="pill {{ $run->outcome }}">{{ $run->outcome }}</span></td><td>{{ $run->item_count }}</td><td>{{ $run->message }}</td><td>{{ $run->created_at }}</td></tr>@empty<tr><td colspan="8">No supplier integration tests have been recorded yet.</td></tr>@endforelse</tbody></table></div></section>
     @if(auth()->user()->hasRole('super-admin'))
-    <div class="grid" style="grid-template-columns:repeat(2,minmax(0,1fr));align-items:start">
+    <div class="grid grid-2">
         <section class="card"><h3 style="margin-top:0">Add provider connection</h3><p class="muted">Use supplier-issued sandbox credentials and official API URLs. Credentials are encrypted at rest.</p>
             <form method="post" action="{{ route('platform.integrations.providers') }}">@csrf
                 <div class="field"><label>Provider code</label><input name="code" required placeholder="supplier_one"></div>
